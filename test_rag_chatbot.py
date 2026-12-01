@@ -363,10 +363,10 @@ Remarks: Active weightlifter; slight dehydration noted before draw."""
     print("\n--- STAGE 7: Testing Vertex Express Routing & Multi-line PDF Parsing ---")
     from backend.gemini_client import gemini_client
 
-    assert gemini_client.get_key_mode("AQ.Ab8RN6test") == "vertex_express"
-    assert "aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent" in gemini_client.build_generate_url("AQ.Ab8RN6test", "gemini-2.5-flash")
+    assert gemini_client.get_key_mode("AQ.Ab8RN6test") == "gemini_aq_key"
+    assert "generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent" in gemini_client.build_generate_url("AQ.Ab8RN6test", "gemini-3-flash-preview")
     assert gemini_client.get_key_mode("AIzaSyTestKey") == "ai_studio"
-    assert "generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent" in gemini_client.build_generate_url("AIzaSyTestKey", "gemini-2.5-flash")
+    assert "generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent" in gemini_client.build_generate_url("AIzaSyTestKey", "gemini-3-flash-preview")
 
     multiline_pdf_text = """CLINICAL REPORT
 Hemoglobin

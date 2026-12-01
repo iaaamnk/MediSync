@@ -177,7 +177,8 @@ Analyze according to system directives:
                 raw_parts = cand[0].get("content", {}).get("parts", [])
                 text = "".join(p.get("text", "") for p in raw_parts if not p.get("thought")).strip()
                 if text.startswith("```"):
-                    text = text.strip("`").lstrip("json").strip()
+                    import re
+                    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE).strip()
                 parsed = json.loads(text)
                 if isinstance(parsed, list) and parsed:
                     parsed = parsed[0]
