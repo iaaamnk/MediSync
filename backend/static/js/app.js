@@ -802,7 +802,7 @@ function escapeHtml(text) {
 
 function formatChatMarkdown(text) {
   if (!text) return "";
-  let formatted = escapeHtml(text);
+  let formatted = escapeHtml(text).replace(/\r\n/g, "\n");
 
   // Format headings (### or ##)
   formatted = formatted.replace(/^###\s?(.*)$/gm, '<h4>$1</h4>');

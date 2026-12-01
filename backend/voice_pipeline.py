@@ -45,23 +45,26 @@ class VoicePipeline:
         )
 
         # 3. Model call if API key present
-        if self.api_key:
+        api_key = (self.api_key or os.getenv("GEMINI_API_KEY", "")).strip()
+        if api_key:
             try:
+                from backend.gemini_client import gemini_client
                 payload = {
-                    "system_instruction": {"parts": [{"text": VOICE_SYSTEM_PROMPT}]},
+                    "systemInstruction": {"parts": [{"text": VOICE_SYSTEM_PROMPT}]},
                     "contents": [{"role": "user", "parts": [{"text": full_prompt}]}],
                     "generationConfig": {"temperature": 0.25, "maxOutputTokens": 220}
                 }
-                async with httpx.AsyncClient(timeout=15.0) as client:
-                    resp = await client.post(
-                        f"{GEMINI_API_URL}?key={self.api_key}",
-                        json=payload,
-                        headers={"Content-Type": "application/json"}
-                    )
-                    if resp.status_code == 200:
-                        candidates = resp.json().get("candidates", [])
-                        if candidates:
-                            answer = candidates[0].get("content", {}).get("parts", [{}])[0].get("text", "").strip()
+                resp_json, _ = await gemini_client.generate_content(
+                    api_key=api_key,
+                    payload=payload,
+                    timeout=15.0
+                )
+                if resp_json:
+                    candidates = resp_json.get("candidates", [])
+                    if candidates:
+                        raw_parts = candidates[0].get("content", {}).get("parts", [])
+                        answer = "".join(p.get("text", "") for p in raw_parts if not p.get("thought")).strip()
+                        if answer:
                             return {
                                 "transcript": query_text,
                                 "speech_response": answer,

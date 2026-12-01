@@ -122,10 +122,15 @@ async def get_agent_status():
     """
     Returns non-sensitive readiness telemetry for the Agentic RAG Chatbot.
     """
-    gemini_ready = bool(rag_chatbot._get_api_key())
+    from backend.gemini_client import gemini_client
+    api_key = rag_chatbot._get_api_key()
+    gemini_ready = bool(api_key)
+    key_mode = gemini_client.get_key_mode(api_key)
     return {
         "gemini_agentic_rag": gemini_ready,
-        "engine": "Gemini Agentic RAG (gemini-2.5-flash)" if gemini_ready else "MediSync Agentic RAG Engine",
+        "key_mode": key_mode,
+        "last_gemini_error": gemini_client.last_error,
+        "engine": f"Gemini Agentic RAG ({key_mode})" if gemini_ready else "MediSync Agentic RAG Engine",
         "tools_available": [
             "get_report_details",
             "search_report_content",

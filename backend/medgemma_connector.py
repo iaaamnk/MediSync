@@ -137,8 +137,8 @@ Return a valid JSON object matching the MediSync clinical analysis format. Never
         if is_image and file_bytes:
             b64_data = base64.b64encode(file_bytes).decode("utf-8")
             parts.append({
-                "inline_data": {
-                    "mime_type": mime_type if mime_type else "image/jpeg",
+                "inlineData": {
+                    "mimeType": mime_type if mime_type else "image/jpeg",
                     "data": b64_data
                 }
             })
@@ -150,36 +150,39 @@ RETRIEVED MEDICAL KNOWLEDGE BASE CONTEXT (SUPPORTING EDUCATIONAL CONTEXT ONLY):
 {json.dumps(rag_context.get('parameter_contexts', []), indent=2)}
 
 Analyze according to system directives:
-1. Patient's own report (and uploaded image if attached) is the single source for actual values. Extract ALL visible parameters, values, units, and printed ranges.
+1. Patient's own report (and uploaded image/PDF if attached) is the single source for actual values. Extract ALL visible parameters, values, units, and printed ranges.
 2. Knowledge base context supplies educational explanations and pre-analytical limitations.
 3. DO NOT diagnose diseases.
 4. Output strict JSON matching the clinical analysis schema, also including "extracted_ocr_summary" containing all text/remarks visible on the report."""
         parts.append({"text": prompt})
 
         payload = {
-            "system_instruction": {"parts": [{"text": f"{MEDGEMMA_SYSTEM_PROMPT}\n\n{SYSTEM_INSTRUCTION}"}]},
+            "systemInstruction": {"parts": [{"text": f"{MEDGEMMA_SYSTEM_PROMPT}\n\n{SYSTEM_INSTRUCTION}"}]},
             "contents": [{"role": "user", "parts": parts}],
             "generationConfig": {
-                "response_mime_type": "application/json",
+                "responseMimeType": "application/json",
                 "temperature": 0.2
             }
         }
 
-        async with httpx.AsyncClient(timeout=35.0) as client:
-            for url in [GEMINI_API_URL, GEMINI_FALLBACK_URL]:
-                res = await client.post(f"{url}?key={key_to_use}", json=payload)
-                if res.status_code == 200:
-                    cand = res.json().get("candidates", [])
-                    if cand:
-                        raw_parts = cand[0].get("content", {}).get("parts", [])
-                        text = "".join(p.get("text", "") for p in raw_parts if not p.get("thought")).strip()
-                        if text.startswith("```"):
-                            text = text.strip("`").lstrip("json").strip()
-                        parsed = json.loads(text)
-                        if isinstance(parsed, list) and parsed:
-                            parsed = parsed[0]
-                        if isinstance(parsed, dict):
-                            return parsed
+        from backend.gemini_client import gemini_client
+        resp_json, _ = await gemini_client.generate_content(
+            api_key=key_to_use,
+            payload=payload,
+            timeout=45.0
+        )
+        if resp_json:
+            cand = resp_json.get("candidates", [])
+            if cand:
+                raw_parts = cand[0].get("content", {}).get("parts", [])
+                text = "".join(p.get("text", "") for p in raw_parts if not p.get("thought")).strip()
+                if text.startswith("```"):
+                    text = text.strip("`").lstrip("json").strip()
+                parsed = json.loads(text)
+                if isinstance(parsed, list) and parsed:
+                    parsed = parsed[0]
+                if isinstance(parsed, dict):
+                    return parsed
         return None
 
     def _grounded_rag_synthesis(
@@ -239,22 +242,28 @@ Analyze according to system directives:
         panels_included = [p.get("panel_name") for p in rag_context.get("panel_overviews", [])]
         panel_names_str = ", ".join(panels_included) if panels_included else "routine health markers"
         
-        overview = (
-            f"This laboratory evaluation covers {len(detected_parameters)} indicators across {panel_names_str}. "
-            f"Values have been extracted directly from the uploaded patient documentation and contextualized using "
-            f"standard clinical reference materials. "
-        )
-
-        if high_parameters or low_parameters:
-            out_items = []
-            if high_parameters:
-                out_items.append(f"{', '.join(high_parameters)} (above reference interval)")
-            if low_parameters:
-                out_items.append(f"{', '.join(low_parameters)} (below reference interval)")
-            overview += f"Parameters observed outside standard benchmarks include: {'; '.join(out_items)}. "
-            overview += "Laboratory ranges represent population reference statistics; non-pathological shifts commonly occur from hydration, recent diet, exertion, or assay variation."
+        if len(detected_parameters) == 0:
+            overview = (
+                f"Document '{filename}' has been stored and indexed for RAG inspection. "
+                f"No standard numeric panel rows matched offline regex patterns; open the RAG Chatbot or ensure Gemini Vision/LLM API is active for full document parsing."
+            )
         else:
-            overview += "All identified parameters fall within standard laboratory reference intervals."
+            overview = (
+                f"This laboratory evaluation covers {len(detected_parameters)} indicators across {panel_names_str}. "
+                f"Values have been extracted directly from the uploaded patient documentation and contextualized using "
+                f"standard clinical reference materials. "
+            )
+
+            if high_parameters or low_parameters:
+                out_items = []
+                if high_parameters:
+                    out_items.append(f"{', '.join(high_parameters)} (above reference interval)")
+                if low_parameters:
+                    out_items.append(f"{', '.join(low_parameters)} (below reference interval)")
+                overview += f"Parameters observed outside standard benchmarks include: {'; '.join(out_items)}. "
+                overview += "Laboratory ranges represent population reference statistics; non-pathological shifts commonly occur from hydration, recent diet, exertion, or assay variation."
+            else:
+                overview += "All identified parameters fall within standard laboratory reference intervals."
 
         if not doctor_questions:
             doctor_questions = [

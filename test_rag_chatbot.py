@@ -359,6 +359,27 @@ Remarks: Active weightlifter; slight dehydration noted before draw."""
     assert model_turn["parts"][1].get("thoughtSignature") == "sig_step1_abc", "Must preserve Gemini 2.5 thoughtSignature"
     print(f"  ✓ Verified multi-step Gemini Function Calling loop ({len(gemini_res['agent_steps'])} tool steps, thoughtSignature preserved)")
 
+    # 7. Verify Vertex AI Express ('AQ.') vs AI Studio ('AIza') routing & multi-line PDF parsing
+    print("\n--- STAGE 7: Testing Vertex Express Routing & Multi-line PDF Parsing ---")
+    from backend.gemini_client import gemini_client
+
+    assert gemini_client.get_key_mode("AQ.Ab8RN6test") == "vertex_express"
+    assert "aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent" in gemini_client.build_generate_url("AQ.Ab8RN6test", "gemini-2.5-flash")
+    assert gemini_client.get_key_mode("AIzaSyTestKey") == "ai_studio"
+    assert "generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent" in gemini_client.build_generate_url("AIzaSyTestKey", "gemini-2.5-flash")
+
+    multiline_pdf_text = """CLINICAL REPORT
+Hemoglobin
+11.8 g/dL
+12.0 - 15.5
+TSH (Chemiluminescence), Serum    5.90 uIU/mL    0.40 - 4.50
+Remarks: Sample collected fasting."""
+    parsed_multi = parameter_parser.parse_parameters(multiline_pdf_text)
+    parsed_names = {p["id"] for p in parsed_multi}
+    assert "hemoglobin" in parsed_names, f"Multi-line hemoglobin failed: {parsed_names}"
+    assert "tsh" in parsed_names, f"Method-annotated TSH failed: {parsed_names}"
+    print(f"  ✓ Verified Vertex AI Express routing and multi-line/method PDF parsing ({sorted(parsed_names)})")
+
     print("\n" + "=" * 65)
     print("🎉 ALL AGENTIC RAG CHATBOT TESTS PASSED (100% SUCCESS)")
     print("=" * 65)

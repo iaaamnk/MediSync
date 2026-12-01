@@ -5,12 +5,9 @@ import httpx
 from typing import Dict, Any, List, Optional, Tuple
 from backend.records_store import records_store
 from backend.rag_engine import rag_engine
+from backend.gemini_client import gemini_client, DEFAULT_GEMINI_MODELS
 
-GEMINI_MODELS = [
-    "gemini-2.5-flash",
-    "gemini-2.0-flash",
-]
-GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+GEMINI_MODELS = DEFAULT_GEMINI_MODELS
 
 AGENTIC_RAG_SYSTEM_PROMPT = """You are MediSync Agentic Clinical & Appointment Assistant, an empathetic, tool-using hospital AI guide powered by Gemini Agentic RAG.
 
@@ -278,7 +275,7 @@ class RAGChatbotService:
 
         if report_data:
             analysis = report_data.get("analysis", {})
-            title_lower = (analysis.get("report_title", "") + " " + report_data.get("extracted_raw_text", "")[:400]).lower()
+            title_lower = analysis.get("report_title", "").lower()
             if any(w in title_lower for w in ["thyroid", "endocrine", "metabolic", "glucose"]):
                 return next((d for d in doctors if d["id"] == "doc_2"), doctors[1])
             elif any(w in title_lower for w in ["lipid", "cardio", "heart"]):
@@ -537,26 +534,21 @@ class RAGChatbotService:
         async with httpx.AsyncClient(timeout=30.0) as client:
             for step in range(self.max_agent_steps):
                 payload = {
-                    "system_instruction": {"parts": [{"text": AGENTIC_RAG_SYSTEM_PROMPT}]},
+                    "systemInstruction": {"parts": [{"text": AGENTIC_RAG_SYSTEM_PROMPT}]},
                     "contents": contents,
                     "tools": [{"functionDeclarations": AGENT_TOOL_DECLARATIONS}],
                     "toolConfig": {"functionCallingConfig": {"mode": "AUTO"}},
                     "generationConfig": {"temperature": 0.2, "maxOutputTokens": 1024}
                 }
 
-                resp_json = None
-                for model_name in GEMINI_MODELS:
-                    url = f"{GEMINI_BASE_URL}/{model_name}:generateContent?key={api_key}"
-                    resp = await client.post(url, json=payload, headers={"Content-Type": "application/json"})
-                    if resp.status_code == 200:
-                        resp_json = resp.json()
-                        state["model_used"] = model_name
-                        break
-                    elif resp.status_code in (404, 503):
-                        continue
-                    else:
-                        print(f"Gemini Agentic API status {resp.status_code}: {resp.text[:300]}")
-                        break
+                resp_json, model_used = await gemini_client.generate_content(
+                    api_key=api_key,
+                    payload=payload,
+                    models=GEMINI_MODELS,
+                    client=client
+                )
+                if model_used:
+                    state["model_used"] = model_used
 
                 if not resp_json:
                     return None
@@ -607,7 +599,7 @@ class RAGChatbotService:
 
             # Final synthesis pass if max_agent_steps exhausted with tool calls
             final_payload = {
-                "system_instruction": {"parts": [{"text": AGENTIC_RAG_SYSTEM_PROMPT}]},
+                "systemInstruction": {"parts": [{"text": AGENTIC_RAG_SYSTEM_PROMPT}]},
                 "contents": contents + [{
                     "role": "user",
                     "parts": [{"text": "Please synthesize your final, clear, non-diagnostic answer for the patient using the tool results gathered above."}]
@@ -615,13 +607,14 @@ class RAGChatbotService:
                 "generationConfig": {"temperature": 0.2, "maxOutputTokens": 1024}
             }
             model_name = state.get("model_used", GEMINI_MODELS[0])
-            resp = await client.post(
-                f"{GEMINI_BASE_URL}/{model_name}:generateContent?key={api_key}",
-                json=final_payload,
-                headers={"Content-Type": "application/json"}
+            final_json, _ = await gemini_client.generate_content(
+                api_key=api_key,
+                payload=final_payload,
+                models=[model_name],
+                client=client
             )
-            if resp.status_code == 200:
-                candidates = resp.json().get("candidates", [])
+            if final_json:
+                candidates = final_json.get("candidates", [])
                 if candidates:
                     parts = candidates[0].get("content", {}).get("parts", [])
                     text_chunks = [p.get("text", "") for p in parts if p.get("text") and not p.get("thought")]
@@ -748,6 +741,15 @@ class RAGChatbotService:
                     for p in all_params:
                         status_emoji = "🟢" if p.get("status") == "Normal" else ("🟡" if p.get("status") == "Borderline" else "🔴")
                         parts.append(f"- **{p.get('name')}**: **{p.get('value')}** ({status_emoji} {p.get('status')}) — Ref: `{p.get('reference_range')}`")
+
+                raw_lines = [l.strip() for l in (report_data.get("extracted_raw_text") or "").splitlines() if l.strip()]
+                if raw_lines and (not all_params or any("remark" in l.lower() or "note" in l.lower() or "comment" in l.lower() for l in raw_lines)):
+                    parts.append("\n**Extracted Document Lines & Remarks:**")
+                    lines_preview = raw_lines[:15] if not all_params else [l for l in raw_lines if any(k in l.lower() for k in ("remark", "note", "comment", "impression", "finding"))][:8]
+                    for rl in lines_preview:
+                        parts.append(f"- {rl}")
+                elif not all_params and not raw_lines:
+                    parts.append("\n*No selectable text or numeric values were extracted from this document. If this is a scanned image PDF, ensure Gemini Vision API is active so OCR can read the report.*")
 
             elif is_asking_levels:
                 parts.append("### 📊 Your Laboratory Levels Overview\n")
