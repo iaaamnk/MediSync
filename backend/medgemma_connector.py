@@ -245,8 +245,8 @@ Analyze according to system directives:
         
         if len(detected_parameters) == 0:
             overview = (
-                f"Document '{filename}' has been stored and indexed for RAG inspection. "
-                f"No standard numeric panel rows matched offline regex patterns; open the RAG Chatbot or ensure Gemini Vision/LLM API is active for full document parsing."
+                f"Your report '{filename}' has been uploaded. "
+                f"No individual numeric lab values could be automatically parsed from this file."
             )
         else:
             overview = (

@@ -9,26 +9,22 @@ from backend.gemini_client import gemini_client, DEFAULT_GEMINI_MODELS
 
 GEMINI_MODELS = DEFAULT_GEMINI_MODELS
 
-AGENTIC_RAG_SYSTEM_PROMPT = """You are MediSync Agentic Clinical & Appointment Assistant, an empathetic, tool-using hospital AI guide powered by Gemini Agentic RAG.
+AGENTIC_RAG_SYSTEM_PROMPT = """You are MediSync Clinical & Appointment Assistant, an empathetic, tool-using hospital AI guide powered by Gemini Agentic RAG.
 
 YOUR CORE MISSION:
-1. Answer ANY question the patient has about their uploaded/active medical reports (lab values, reference intervals, out-of-range flags, normal parameters, remarks, patient metadata, lab ID, specimen dates, doctor consultation notes, or unlisted tests in the raw document).
-2. Retrieve verified educational medical context from the Clinical Knowledge Base (physiological roles, pre-analytical variations like hydration, fasting, exercise, diurnal rhythms, biotin/hemolysis interference, and reference range limitations).
-3. Recommend appropriate MediSync hospital specialists, check existing appointments, and help schedule appointments when requested.
+1. Answer the patient's exact question clearly and directly using ONLY grounded information from their uploaded medical report and MediSync's verified Clinical Knowledge Base.
+2. When asked about doctors or appointments, recommend the appropriate MediSync hospital specialist, check schedules, and help book consultations.
 
-AGENTIC RAG WORKFLOW:
-- You have access to clinical tools. ALWAYS use tools to ground every answer in actual stored records rather than guessing!
-- If an active report ID/token is provided in the conversation context, call `get_report_details` first (or `search_report_content` for specific items) before answering any question about the user's report or levels.
-- If no active report is provided, call `list_patient_reports` to see if any reports exist in the system, and inspect the latest relevant one if helpful.
-- When explaining a biomarker, mechanism, or reference range nuance, call `search_medical_knowledge_base` to ground your explanation in verified clinical references (ADLM, NIH, NKF, AASLD, ATA, WHO).
-- When the patient asks about doctors, specialists, or booking, call `get_hospital_doctors` (and `get_appointments` if checking schedules). When recommending a specific doctor, call `select_recommended_doctor` so the UI displays an interactive booking card for the patient.
-- Only call `book_appointment` if the patient explicitly asks you to book/confirm an appointment AND provides (or confirms) their name, phone number, desired doctor, date (YYYY-MM-DD), and time. If any required booking detail is missing, recommend the specialist via `select_recommended_doctor` and invite them to click the booking card or share the missing details.
+STRICT GROUNDING & RESPONSE RULES:
+1. GIVE ONLY THE ANSWER: Answer only what the user asked in clear, warm, plain English. Do NOT mention internal tokens (`TK-...`), internal report IDs (`rep_...`), tool names, or retrieval step counts. Do NOT add unrequested sections or doctor recommendations unless the user asks about doctors, specialists, or appointments.
+2. STRICTLY GROUNDED IN REPORT & KB ONLY: Cite exact observed numbers, units, printed reference ranges, dates, and remarks directly from the patient's report via tools, and pair them with verified physiological context from `search_medical_knowledge_base`.
+3. NO GUESSING WHEN MISSING: Never fabricate values, trends, or reference intervals. If a specific test or detail is not in the report, or if the uploaded document contains no readable values/text, explicitly tell the user it was not found in their report.
+4. ZERO DISEASE DIAGNOSIS: You MUST NOT diagnose illnesses or conclude diseases (never state "You have anemia", "You have hypothyroidism", "You have diabetes", "You have kidney disease", or "You have liver failure"). Keep explanations educational and advise discussing findings with a physician.
 
-STRICT MEDICAL SAFETY & ETHICAL GUARDRAILS:
-1. PRIMARY SOURCE OF TRUTH: Cite exact observed numbers, units, printed reference ranges, remarks, and dates from the patient's own report. Never invent or alter lab values.
-2. ZERO DISEASE DIAGNOSIS: You MUST NOT diagnose diseases or state conclusions like "You have anemia", "You have hypothyroidism", "You have diabetes", "You have kidney disease", or "You have liver failure". Describe values objectively as within or outside reference boundaries and explain general physiological factors.
-3. EDUCATIONAL REMINDER: Always note that laboratory intervals reflect population statistics and require interpretation by a licensed physician.
-4. CLARITY: Organize responses cleanly with markdown headings/bullets, warm empathetic tone, and highlight exact values in bold.
+AGENTIC TOOL WORKFLOW:
+- Always call `get_report_details` (or `search_report_content`) before answering any question about the patient's report. If no active report is pinned, call `list_patient_reports`.
+- Call `search_medical_knowledge_base` whenever explaining biomarker meanings, reference ranges, or pre-analytical factors.
+- When the patient asks about doctors, specialists, or booking, call `get_hospital_doctors` and `select_recommended_doctor` to show the specialist booking card. Only call `book_appointment` if the patient explicitly requests booking and provides their name, phone, doctor, date, and time.
 """
 
 AGENT_TOOL_DECLARATIONS: List[Dict[str, Any]] = [
@@ -222,7 +218,7 @@ class RAGChatbotService:
                 matched = [p for p in params if p.get("status") == "Normal"]
                 if not matched:
                     matched = params
-            elif any(w in lower_msg for w in ["level", "result", "report", "high", "low", "abnormal", "out of range", "flag", "elevated", "decreased"]):
+            elif any(p in lower_msg for p in ["out-of-range", "out of range", "abnormal", "flagged", "my levels", "my results", "which levels", "which tests", "high levels", "low levels", "are high", "are low", "elevated", "decreased"]):
                 matched = [p for p in params if p.get("status") in ["High", "Low", "Borderline"]]
                 if not matched:
                     matched = params[:6]
@@ -519,12 +515,11 @@ class RAGChatbotService:
         if active_rep:
             state["active_report"] = active_rep
             context_hint = (
-                f"\n[System Context: Patient currently has report open — "
-                f"report_id='{active_rep.get('id')}', token='{active_rep.get('token')}', "
-                f"patient_name='{active_rep.get('patient_name')}']"
+                f"\n[Active Report ID for tool lookup: '{active_rep.get('id')}'. "
+                f"Do not mention internal IDs or tokens in your reply.]"
             )
         else:
-            context_hint = "\n[System Context: No specific report_id is pinned in the UI; you may call list_patient_reports if needed.]"
+            context_hint = "\n[No specific report is pinned; call list_patient_reports to check uploaded reports.]"
 
         contents.append({
             "role": "user",
@@ -680,20 +675,22 @@ class RAGChatbotService:
         is_asking_limitations = any(w in lower_msg for w in ["reference range", "limitation", "fasting", "hydration", "exercise", "affect", "accurate", "source", "guideline"])
         is_asking_levels = bool(matched_params) or any(w in lower_msg for w in ["level", "test", "result", "high", "low", "abnormal", "out of range", "normal", "range", "value", "meaning", "mean", "indicate", "why is"])
 
-        # Step 5: Specialist determination
-        recommended_doc = self._determine_specialist_recommendation(
-            message=user_message,
-            matched_params=matched_params,
-            report_data=report_data,
-            chat_history=chat_history
-        )
-        if recommended_doc:
-            self._execute_tool(
-                "select_recommended_doctor",
-                {"doctor_id": recommended_doc["id"]},
-                default_report_id=report_id,
-                state=state
+        # Step 5: Specialist determination ONLY when user asks about doctors/appointments
+        recommended_doc = None
+        if is_asking_appointment:
+            recommended_doc = self._determine_specialist_recommendation(
+                message=user_message,
+                matched_params=matched_params,
+                report_data=report_data,
+                chat_history=chat_history
             )
+            if recommended_doc:
+                self._execute_tool(
+                    "select_recommended_doctor",
+                    {"doctor_id": recommended_doc["id"]},
+                    default_report_id=report_id,
+                    state=state
+                )
 
         parts: List[str] = []
 
@@ -702,11 +699,11 @@ class RAGChatbotService:
             listed = self._execute_tool("list_patient_reports", {}, default_report_id=report_id, state=state)
             reports_list = listed.get("reports", [])
             if reports_list:
-                parts.append("### 🗂️ Stored Medical Reports\n")
+                parts.append("**Available Medical Reports:**")
                 for r in reports_list:
-                    parts.append(f"- **{r.get('report_title') or r.get('filename')}** — Patient: {r.get('patient_name')} | Token: `{r.get('token')}` ({r.get('parameter_count')} biomarkers)")
+                    parts.append(f"- **{r.get('report_title') or r.get('filename')}** — {r.get('patient_name')} ({r.get('parameter_count')} test values)")
             else:
-                parts.append("No medical reports are currently stored. Upload a report or load a clinical sample in the **Upload & Analyze Report** tab.")
+                parts.append("No medical reports are currently uploaded. Please upload a report in the **Upload & Analyze Report** tab first.")
 
         # Case B: Checking existing appointments
         if is_asking_my_appts:
@@ -716,58 +713,21 @@ class RAGChatbotService:
             if not appts and patient_filter:
                 appt_res = self._execute_tool("get_appointments", {}, default_report_id=report_id, state=state)
                 appts = appt_res.get("appointments", [])
-            parts.append("### 📋 Scheduled Appointments\n")
             if appts:
+                parts.append("**Your Scheduled Appointments:**")
                 for a in appts[:5]:
-                    parts.append(f"- **{a.get('doctor_name')}** ({a.get('doctor_specialty')}) — 📅 **{a.get('date')}** at **{a.get('time')}** | Patient: {a.get('patient_name')} | Status: *{a.get('status')}*")
+                    parts.append(f"- **{a.get('doctor_name')}** ({a.get('doctor_specialty')}) — 📅 **{a.get('date')}** at **{a.get('time')}** | Status: *{a.get('status')}*")
             else:
-                parts.append("You currently have no scheduled appointments on file. You can book one in the **Book Appointment** tab or ask me which specialist suits your report.")
+                parts.append("You currently have no scheduled appointments on file.")
 
         # Case C: Report summary or specific parameter inquiries
         if report_data:
             analysis = report_data.get("analysis", {})
             all_params = analysis.get("parameters", [])
+            raw_text_full = (report_data.get("extracted_raw_text") or "").strip()
+            raw_lines = [l.strip() for l in raw_text_full.splitlines() if l.strip() and not l.strip().startswith("Scanned Visual Laboratory Document:")]
 
-            if is_asking_summary:
-                parts.append(f"### 📋 Complete Report Summary: {analysis.get('report_title', 'Medical Report')}\n")
-                parts.append(
-                    f"**Patient**: {report_data.get('patient_name')} | **Token**: `{report_data.get('token')}` | "
-                    f"**Date**: {analysis.get('sample_date_detected') or 'Document Specimen'}\n"
-                )
-                if analysis.get("summary_overview"):
-                    parts.append(f"{analysis.get('summary_overview')}\n")
-                if all_params:
-                    parts.append("**All Recorded Parameters:**")
-                    for p in all_params:
-                        status_emoji = "🟢" if p.get("status") == "Normal" else ("🟡" if p.get("status") == "Borderline" else "🔴")
-                        parts.append(f"- **{p.get('name')}**: **{p.get('value')}** ({status_emoji} {p.get('status')}) — Ref: `{p.get('reference_range')}`")
-
-                raw_lines = [l.strip() for l in (report_data.get("extracted_raw_text") or "").splitlines() if l.strip()]
-                if raw_lines and (not all_params or any("remark" in l.lower() or "note" in l.lower() or "comment" in l.lower() for l in raw_lines)):
-                    parts.append("\n**Extracted Document Lines & Remarks:**")
-                    lines_preview = raw_lines[:15] if not all_params else [l for l in raw_lines if any(k in l.lower() for k in ("remark", "note", "comment", "impression", "finding"))][:8]
-                    for rl in lines_preview:
-                        parts.append(f"- {rl}")
-                elif not all_params and not raw_lines:
-                    parts.append("\n*No selectable text or numeric values were extracted from this document. If this is a scanned image PDF, ensure Gemini Vision API is active so OCR can read the report.*")
-
-            elif is_asking_levels:
-                parts.append("### 📊 Your Laboratory Levels Overview\n")
-                if matched_params:
-                    for p in matched_params:
-                        status_emoji = "🟢" if p.get("status") == "Normal" else ("🟡" if p.get("status") == "Borderline" else "🔴")
-                        parts.append(
-                            f"**{p.get('name')}**: **{p.get('value')}** ({status_emoji} {p.get('status')})\n"
-                            f"- **Standard Reference Range**: `{p.get('reference_range')}`\n"
-                            f"- **Clinical Context**: {p.get('explanation') or 'Key biomarker monitored for cellular and physiological health.'}\n"
-                        )
-                        if p.get("biological_limitations"):
-                            parts.append(f"- *Pre-analytical note*: {p.get('biological_limitations')}\n")
-                else:
-                    parts.append("All recorded parameters in your current report are indexed. Ask about any specific test (e.g., Hemoglobin, TSH, Creatinine, ALT, Glucose) or ask for a full summary.")
-
-            # Remarks, Metadata, Doctor Notes, Suggested Questions, or Unlisted Raw Report Lines
-            raw_matches = [m for m in report_search.get("matches", []) if m.get("section") in ("raw_report_line", "doctor_note", "metadata_and_summary")]
+            raw_matches = [m for m in report_search.get("matches", []) if m.get("section") in ("raw_report_line", "doctor_note")]
             stopwords = {"what", "was", "were", "the", "this", "that", "your", "from", "with", "about", "mean", "does", "have", "any", "for", "and", "report", "value", "values", "level", "levels", "test", "panel", "kidney", "liver", "thyroid", "blood"}
             specific_tokens = [w for w in re.findall(r'\w+', lower_msg) if len(w) >= 3 and w not in stopwords]
             strong_raw_matches = [
@@ -776,81 +736,121 @@ class RAGChatbotService:
                 and any(t in m.get("content", "").lower() for t in specific_tokens)
             ]
 
-            if is_asking_metadata_or_remarks or strong_raw_matches or (not matched_params and raw_matches and not is_asking_summary and not is_asking_appointment):
-                parts.append("### 📝 Details from Your Report Document\n")
-                parts.append(
-                    f"- **Patient**: {report_data.get('patient_name')} | **File**: `{report_data.get('filename')}` | "
-                    f"**Specimen Date**: {analysis.get('sample_date_detected') or 'Not specified'} | **Token**: `{report_data.get('token')}`"
-                )
+            if is_asking_summary:
+                if not all_params and not raw_lines:
+                    parts.append(
+                        f"I couldn't find any readable test values or text inside **{report_data.get('filename', 'this report')}** "
+                        f"(it appears to be a scanned image without selectable text). Please upload a clearer text-based PDF or image with Gemini active so I can read your results."
+                    )
+                else:
+                    parts.append(f"**{analysis.get('report_title', 'Medical Report Summary')}**")
+                    meta_bits = []
+                    if report_data.get("patient_name") and report_data.get("patient_name") != "Anonymous Patient":
+                        meta_bits.append(f"Patient: {report_data.get('patient_name')}")
+                    if analysis.get("sample_date_detected"):
+                        meta_bits.append(f"Date: {analysis.get('sample_date_detected')}")
+                    if meta_bits:
+                        parts.append(" • ".join(meta_bits))
+
+                    if all_params:
+                        for p in all_params:
+                            status_emoji = "🟢" if p.get("status") == "Normal" else ("🟡" if p.get("status") == "Borderline" else "🔴")
+                            parts.append(f"- **{p.get('name')}**: **{p.get('value')}** ({status_emoji} {p.get('status')}) — Reference: `{p.get('reference_range')}`")
+
+                    if raw_lines and not all_params:
+                        for rl in raw_lines[:15]:
+                            parts.append(f"- {rl}")
+                    elif raw_lines:
+                        remark_lines = [l for l in raw_lines if any(k in l.lower() for k in ("remark", "note", "comment", "impression", "finding"))][:5]
+                        for rl in remark_lines:
+                            parts.append(f"- {rl}")
+
+                    parts.append("\n> *Educational note: Reference intervals reflect general population statistics and are not a medical diagnosis. Please review your results with your doctor.*")
+
+            elif is_asking_levels and matched_params:
+                for p in matched_params:
+                    status_emoji = "🟢" if p.get("status") == "Normal" else ("🟡" if p.get("status") == "Borderline" else "🔴")
+                    parts.append(
+                        f"**{p.get('name')}**: **{p.get('value')}** ({status_emoji} {p.get('status')})\n"
+                        f"- **Reference Range**: `{p.get('reference_range')}`\n"
+                        f"- **What It Measures**: {p.get('explanation') or 'Key biomarker monitored for general health.'}"
+                    )
+                    if p.get("biological_limitations"):
+                        parts.append(f"- *Factors that can affect this test*: {p.get('biological_limitations')}")
+                parts.append("\n> *Educational note: This explanation is for educational purposes only and does not provide a medical diagnosis. Discuss your values with your doctor.*")
+
+            elif strong_raw_matches and not is_asking_appointment:
+                for m in strong_raw_matches[:5]:
+                    parts.append(f"- {m.get('content', '').strip()}")
+
+            elif is_asking_levels and not matched_params and not strong_raw_matches:
+                if not all_params and not raw_lines:
+                    parts.append(
+                        f"I couldn't find any readable values in **{report_data.get('filename', 'your report')}**, so I can't answer specific test levels from it yet."
+                    )
+                else:
+                    parts.append("I didn't find that specific measurement recorded in your current report.")
+
+            if is_asking_metadata_or_remarks and not is_asking_summary:
                 shown_lines = set()
-                lines_to_show = strong_raw_matches if strong_raw_matches else raw_matches
-                for m in lines_to_show[:6]:
-                    content = m.get("content", "").strip()
-                    if content and content not in shown_lines and m.get("section") != "metadata_and_summary":
-                        shown_lines.add(content)
-                        parts.append(f"- {content}")
+                if "remark" in lower_msg or "comment" in lower_msg or "collection" in lower_msg or "date" in lower_msg:
+                    if analysis.get("sample_date_detected"):
+                        parts.append(f"- **Specimen Date**: {analysis.get('sample_date_detected')}")
+                    for m in raw_matches[:6]:
+                        content = m.get("content", "").strip()
+                        if content and content not in shown_lines:
+                            shown_lines.add(content)
+                            parts.append(f"- {content}")
+                if not shown_lines and not parts:
+                    parts.append(f"- **Patient**: {report_data.get('patient_name')} | **Date**: {analysis.get('sample_date_detected') or 'Not listed'}")
 
             if is_asking_doctor_notes:
                 notes = report_data.get("doctor_notes", [])
-                parts.append("### 🩺 Physician Consultation Notes\n")
                 if notes:
+                    parts.append("**Physician Notes:**")
                     for n in notes:
                         parts.append(f"- **{n.get('doctor_name')}**: {n.get('notes')}")
                 else:
-                    parts.append("No physician consultation notes have been attached to this report yet.")
+                    parts.append("No physician notes have been added to this report yet.")
 
             if is_asking_questions_for_doc:
                 doc_qs = analysis.get("questions_for_doctor", [])
                 if doc_qs:
-                    parts.append("### ❓ Recommended Questions for Your Doctor\n")
+                    parts.append("**Questions You Can Ask Your Doctor:**")
                     for q in doc_qs:
                         parts.append(f"- {q}")
 
             if is_asking_limitations and rag_chunks:
-                parts.append("### 📖 Clinical Reference Range Context & Limitations\n")
                 for c in rag_chunks[:2]:
                     parts.append(f"- **{c.get('title')}**: {c.get('content')}")
 
-            if any([is_asking_summary, is_asking_levels, matched_params, is_asking_limitations]):
-                parts.append(
-                    "\n> **Educational Guardrail**: This clinical context is provided for educational purposes and does not provide a medical diagnosis or conclude illnesses. Laboratory reference boundaries represent population statistics; always discuss your findings with your doctor."
-                )
-
         elif not is_asking_list_reports and not is_asking_my_appts and not is_asking_appointment:
             if rag_chunks:
-                parts.append("### 📖 Medical Knowledge Base Answer\n")
                 for c in rag_chunks[:2]:
-                    parts.append(f"**{c.get('title')}**\n- {c.get('content')}\n- *Source*: {c.get('source')}")
-                parts.append("\n> **Note**: No patient report is currently loaded. Upload a PDF/image report or select a sample in the **Upload & Analyze Report** tab for personalized report answers.")
+                    parts.append(f"**{c.get('title')}**\n- {c.get('content')}")
+                parts.append("\n> *Note: Upload a medical report first if you'd like answers grounded in your own test values.*")
             else:
                 parts.append(
-                    "I don't have a laboratory report loaded yet. Upload your PDF or image report in the **Upload & Analyze Report** tab (or select a sample), and I can answer any question about your results, remarks, or doctor booking!"
+                    "Please upload and analyze a medical report first so I can answer questions directly from your results."
                 )
 
-        # Case D: Doctor recommendation & appointment guidance
-        if is_asking_appointment or recommended_doc:
-            parts.append("\n### 📅 Doctor Consultation & Appointment Guidance\n")
+        # Case D: Doctor recommendation & appointment guidance (only when requested)
+        if is_asking_appointment:
             if recommended_doc:
-                token_text = f" (Linked Report Token: `{report_data.get('token')}`)" if report_data else ""
                 parts.append(
-                    f"Based on your inquiry and laboratory profile, I recommend scheduling a consultation with:\n\n"
-                    f"**{recommended_doc.get('avatar', '🩺')} {recommended_doc['name']}**\n"
-                    f"- **Specialty**: {recommended_doc['specialty']} ({recommended_doc.get('qualification')})\n"
-                    f"- **Center**: {recommended_doc['hospital']}\n"
-                    f"- **Availability**: {', '.join(recommended_doc.get('available_days', []))} between {recommended_doc.get('available_time')}\n\n"
-                    f"👉 Click the booking card below or open the **Book Appointment** tab{token_text}. Your doctor will automatically have access to your analyzed report."
+                    f"I recommend scheduling a consultation with **{recommended_doc['name']}** "
+                    f"({recommended_doc['specialty']} at {recommended_doc['hospital']}), "
+                    f"available {', '.join(recommended_doc.get('available_days', []))} ({recommended_doc.get('available_time')}). "
+                    f"You can click the booking card below to schedule directly."
                 )
             else:
                 parts.append(
-                    "You can book a consultation with any of our hospital specialists in **Cardiology**, **Endocrinology**, **General Internal Medicine**, or **Pulmonology** using the **Book Appointment** tab above."
+                    "You can book an appointment with our specialists in Cardiology, Endocrinology, General Internal Medicine, or Pulmonology using the **Book Appointment** tab."
                 )
 
         if not parts:
             parts.append(
-                "Hello! I am your **MediSync Agentic RAG Assistant**. Ask me anything about your medical report:\n\n"
-                "- **Specific Levels**: *'What is my hemoglobin?'*, *'Are my liver enzymes normal?'*\n"
-                "- **Whole Report & Remarks**: *'Summarize my report'*, *'What remarks are on my report?'*\n"
-                "- **Appointments**: *'Which doctor should I see?'* or *'Book an appointment with Dr. Mehta'*"
+                "Ask me any specific question about your uploaded report (for example, a test value, out-of-range result, remarks, or which doctor to book)."
             )
 
         return self._enforce_medical_safety("\n".join(parts))

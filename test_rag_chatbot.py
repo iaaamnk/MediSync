@@ -111,8 +111,9 @@ Remarks: Active weightlifter; slight dehydration noted before draw."""
     assert "11.4" in resp_cbc["reply"]
     assert "hemoglobin" in resp_cbc["reply"].lower()
     assert resp_cbc["parameters_cited"]
-    assert len(resp_cbc["agent_steps"]) >= 2
-    print("  ✓ Correctly cited actual patient value (11.4 g/dL), KB context, and agent steps")
+    assert "TK-" not in resp_cbc["reply"], "User-facing reply should not show internal TK- tokens"
+    assert resp_cbc["doctor_recommendation"] is None, "Level inquiry should give only the answer without unrequested doctor card"
+    print("  ✓ Correctly cited actual patient value (11.4 g/dL) with clean, token-free answer")
 
     thyroid_record = created_records["thyroid"]
     resp_tsh = rag_chatbot.chat(
@@ -123,6 +124,15 @@ Remarks: Active weightlifter; slight dehydration noted before draw."""
     assert "6.8" in resp_tsh["reply"] or "TSH" in resp_tsh["reply"]
     assert "not provide a medical diagnosis" in resp_tsh["reply"].lower() or "educational" in resp_tsh["reply"].lower()
     print("  ✓ Educational explanation provided with explicit diagnostic guardrail")
+
+    # Test strict grounding when queried biomarker is absent from report
+    resp_absent = rag_chatbot.chat(
+        message="What is my Vitamin D level in this report?",
+        report_id=thyroid_record["id"],
+        history=[]
+    )
+    assert "didn't find" in resp_absent["reply"].lower() or "not found" in resp_absent["reply"].lower()
+    print("  ✓ Strictly grounded response when queried biomarker is absent from report")
 
     kidney_record = created_records["kidney"]
     resp_creat = rag_chatbot.chat(

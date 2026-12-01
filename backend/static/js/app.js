@@ -156,7 +156,7 @@ async function uploadAndAnalyze() {
 
   const formData = new FormData();
   formData.append("file", activeUploadedFile);
-  formData.append("patient_name", "Sarah Connor");
+  formData.append("patient_name", "Anonymous Patient");
 
   // Anti-bot honeypot check
   const botTrapEl = document.getElementById("upload-bot-trap");
@@ -227,10 +227,11 @@ function renderAnalysis(record) {
   currentReport = record;
   const analysis = record.analysis || {};
 
-  // Update RAG Chatbot active report badge & dropdown immediately so RAG always sees the report
+  // Update RAG Chatbot active report badge & dropdown immediately (friendly label without internal token)
   const chatBadge = document.getElementById("chat-active-report-badge");
   if (chatBadge) {
-    chatBadge.innerText = `📄 Active: ${record.patient_name || 'Patient'} (${record.token})`;
+    const label = analysis.report_title || record.filename || "Medical Report";
+    chatBadge.innerText = `📄 ${label}`;
     chatBadge.classList.add("active");
   }
   loadChatReportOptions(record.id);
@@ -883,12 +884,13 @@ async function loadChatReportOptions(preferredId = null) {
 
     const activeId = preferredId || (currentReport ? currentReport.id : "") || selector.value;
 
-    selector.innerHTML = `<option value="">📄 Auto-detect / Latest Report (${safeReports.length} stored)</option>`;
+    selector.innerHTML = `<option value="">📄 Select a report (auto-uses latest)</option>`;
     safeReports.forEach(r => {
       const opt = document.createElement("option");
       opt.value = r.id;
-      const title = r.analysis?.report_title || r.filename || "Report";
-      opt.innerText = `📄 ${r.patient_name || 'Patient'} (${r.token}) — ${title.slice(0, 28)}`;
+      const title = r.analysis?.report_title || r.filename || "Medical Report";
+      const pName = (r.patient_name && r.patient_name !== "Anonymous Patient") ? ` • ${r.patient_name}` : "";
+      opt.innerText = `📄 ${title.slice(0, 38)}${pName}`;
       selector.appendChild(opt);
     });
 
@@ -903,7 +905,8 @@ async function loadChatReportOptions(preferredId = null) {
 
     if (chatBadge) {
       if (currentReport) {
-        chatBadge.innerText = `📄 Active: ${currentReport.patient_name || 'Patient'} (${currentReport.token})`;
+        const badgeLabel = currentReport.analysis?.report_title || currentReport.filename || "Medical Report";
+        chatBadge.innerText = `📄 ${badgeLabel}`;
         chatBadge.classList.add("active");
       } else {
         chatBadge.innerText = "📄 No report loaded";
@@ -929,7 +932,8 @@ async function onChatReportSelected() {
       currentReport = await res.json();
       const chatBadge = document.getElementById("chat-active-report-badge");
       if (chatBadge) {
-        chatBadge.innerText = `📄 Active: ${currentReport.patient_name || 'Patient'} (${currentReport.token})`;
+        const badgeLabel = currentReport.analysis?.report_title || currentReport.filename || "Medical Report";
+        chatBadge.innerText = `📄 ${badgeLabel}`;
       }
     }
   } catch (e) {
@@ -1062,24 +1066,13 @@ function renderAssistantChatMessage(replyText, doctorRec, paramsCited, agentStep
   const assistantRow = document.createElement("div");
   assistantRow.className = "chat-msg-row assistant";
 
-  let traceHtml = "";
-  if (agentSteps && agentSteps.length > 0) {
-    const stepsItems = agentSteps.map(s => `<li>${escapeHtml(s)}</li>`).join("");
-    traceHtml = `
-      <details class="agent-trace-details">
-        <summary>🤖 ${escapeHtml(sourceLabel || "Agentic RAG")} — ${agentSteps.length} retrieval/tool step${agentSteps.length > 1 ? "s" : ""}</summary>
-        <ul class="agent-trace-list">${stepsItems}</ul>
-      </details>
-    `;
-  }
-
   let bookedHtml = "";
   if (bookedAppt) {
     bookedHtml = `
       <div class="appt-confirmed-card-inline">
         <strong>✅ Appointment Confirmed!</strong><br>
         <span>${escapeHtml(bookedAppt.doctor_name)} (${escapeHtml(bookedAppt.doctor_specialty)})</span><br>
-        <span>📅 ${escapeHtml(bookedAppt.date)} at ${escapeHtml(bookedAppt.time)} • ID: <code>${escapeHtml(bookedAppt.id)}</code></span>
+        <span>📅 ${escapeHtml(bookedAppt.date)} at ${escapeHtml(bookedAppt.time)}</span>
       </div>
     `;
   }
@@ -1113,7 +1106,6 @@ function renderAssistantChatMessage(replyText, doctorRec, paramsCited, agentStep
       ${formatChatMarkdown(replyText)}
       ${bookedHtml}
       ${doctorHtml}
-      ${traceHtml}
     </div>
   `;
 
