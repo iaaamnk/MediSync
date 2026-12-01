@@ -180,20 +180,31 @@ async def analyze_report(
         rag_context = rag_engine.retrieve_context_for_parameters(detected_parameters)
 
         # 4. Generate Grounded Structured Analysis via MedGemma / Gemini Vision Connector
+        needs_multimodal = is_image or (filename.lower().endswith(".pdf") and len(extracted_text.strip()) < 40)
         analysis = await medgemma_connector.generate_structured_analysis(
             extracted_text=extracted_text,
             detected_parameters=detected_parameters,
             rag_context=rag_context,
             metadata=metadata,
             filename=filename,
-            file_bytes=content if is_image else None,
-            mime_type=file.content_type or "",
-            is_image=is_image
+            file_bytes=content if needs_multimodal else None,
+            mime_type=file.content_type or ("application/pdf" if filename.lower().endswith(".pdf") else "image/jpeg"),
+            is_image=needs_multimodal
         )
 
-        # Preserve full extracted text (including Gemini Vision OCR summary for images)
+        # Preserve full extracted text (including Gemini Vision OCR summary / parameter reconstruction)
         ocr_extra = analysis.pop("extracted_ocr_summary", "") if isinstance(analysis, dict) else ""
         full_raw_text = f"{extracted_text}\n\n{ocr_extra}".strip() if ocr_extra else extracted_text
+        if len(full_raw_text.strip()) < 60 and isinstance(analysis, dict) and analysis.get("parameters"):
+            param_lines = [
+                f"{p.get('name')}: {p.get('value')} (Ref: {p.get('reference_range', 'N/A')}) [{p.get('status', 'Normal')}]"
+                for p in analysis.get("parameters", [])
+            ]
+            full_raw_text = (
+                f"{analysis.get('report_title', filename)}\n"
+                f"Patient: {analysis.get('patient_name_detected') or patient_name}\n"
+                f"{analysis.get('summary_overview', '')}\n" + "\n".join(param_lines)
+            ).strip()
 
         detected_name = analysis.get("patient_name_detected") if isinstance(analysis, dict) else None
         final_patient_name = metadata.get("patient_name") or detected_name or patient_name
@@ -385,5 +396,8 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 async def serve_index():
     index_file = os.path.join(STATIC_DIR, "index.html")
     if os.path.exists(index_file):
-        return FileResponse(index_file)
+        return FileResponse(
+            index_file,
+            headers={"Cache-Control": "no-cache, no-store, must-revalidate"}
+        )
     return {"message": "MediSync Hospital API active. Static dashboard loading..."}

@@ -172,8 +172,14 @@ Analyze according to system directives:
                     cand = res.json().get("candidates", [])
                     if cand:
                         raw_parts = cand[0].get("content", {}).get("parts", [])
-                        text = "".join(p.get("text", "") for p in raw_parts if not p.get("thought"))
-                        return json.loads(text)
+                        text = "".join(p.get("text", "") for p in raw_parts if not p.get("thought")).strip()
+                        if text.startswith("```"):
+                            text = text.strip("`").lstrip("json").strip()
+                        parsed = json.loads(text)
+                        if isinstance(parsed, list) and parsed:
+                            parsed = parsed[0]
+                        if isinstance(parsed, dict):
+                            return parsed
         return None
 
     def _grounded_rag_synthesis(
@@ -305,12 +311,39 @@ Analyze according to system directives:
         """
         Enriches model response with verified RAG citations and reference limitations guide.
         """
+        if not isinstance(model_output, dict):
+            model_output = {}
+
+        # Normalize list fields safely for frontend rendering
+        for list_field in ("parameters", "general_observations", "questions_for_doctor", "lifestyle_and_wellness_tips"):
+            val = model_output.get(list_field)
+            if val is None:
+                model_output[list_field] = []
+            elif isinstance(val, str):
+                model_output[list_field] = [val]
+            elif not isinstance(val, list):
+                model_output[list_field] = []
+
+        if not model_output["parameters"] and parameters:
+            model_output["parameters"] = [
+                {
+                    "name": p.get("name"),
+                    "value": p.get("value"),
+                    "reference_range": p.get("reference_range", "N/A"),
+                    "status": p.get("status", "Normal"),
+                    "explanation": p.get("clinical_definition", ""),
+                    "biological_limitations": p.get("biological_limitations", "")
+                }
+                for p in parameters
+            ]
+
         # Ensure mandatory disclaimer is present
         model_output["disclaimer"] = (
             "MANDATORY MEDICAL DISCLAIMER: This automated AI analysis is for educational purposes only. "
             "It does NOT diagnose or conclude diseases. Consult your doctor for clinical advice."
         )
         model_output["ai_engine"] = engine_name
+        model_output["report_title"] = model_output.get("report_title") or f"Clinical Laboratory Analysis ({filename})"
         model_output["panels_analyzed"] = rag_context.get("panel_overviews", [])
         model_output["reference_range_limitations"] = rag_context.get("range_limitations", [])
         model_output["authoritative_sources"] = rag_context.get("authoritative_sources", [])

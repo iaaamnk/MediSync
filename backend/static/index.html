@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/css/style.css">
+  <link rel="stylesheet" href="/static/css/style.css?v=20261201b">
   <!-- HTML5 QR Scanner Library -->
   <script src="https://unpkg.com/html5-qrcode" type="text/javascript"></script>
 </head>
@@ -242,8 +242,11 @@
                 </div>
               </div>
 
-              <!-- Action to book appointment with report linked -->
-              <div style="text-align: right;">
+              <!-- Action to chat in RAG or book appointment with report linked -->
+              <div style="display: flex; justify-content: flex-end; gap: 0.75rem; flex-wrap: wrap;">
+                <button class="btn btn-outline" onclick="switchPatientTab('voice')">
+                  💬 Ask RAG Chatbot About This Report →
+                </button>
                 <button class="btn btn-primary" onclick="proceedToBookingWithCurrentReport()">
                   📅 Book Doctor Appointment with This Report →
                 </button>
@@ -259,7 +262,7 @@
           <div class="card-header">
             <div>
               <h2 class="card-title"><span>📚</span> Clinical Laboratory Knowledge Base & Interpretation Guide</h2>
-              <span style="font-size: 0.82rem; color: var(--gray-500);">Evidence-based reference definitions for CBC, Thyroid, Liver, and Kidney tests</span>
+              <span style="font-size: 0.82rem; color: var(--gray-500);">Evidence-based reference definitions for CBC, Thyroid, Liver, Kidney & Metabolic tests</span>
             </div>
             <button class="btn btn-outline btn-sm" onclick="loadMedicalKnowledgeBase()">🔄 Refresh</button>
           </div>
@@ -270,9 +273,19 @@
           </p>
         </div>
 
-        <!-- 4 Major Clinical Panels Overview Cards -->
+        <!-- Major Clinical Panels Overview Cards -->
         <div class="grid-2" style="margin-bottom: 1.5rem;" id="kb-panels-grid">
-          <!-- Populated by JS -->
+          <div class="card"><p style="color: var(--gray-500);">Loading clinical panels...</p></div>
+        </div>
+
+        <!-- Biomarker Reference Dictionary -->
+        <div class="card" style="margin-bottom: 1.5rem;">
+          <div class="card-header">
+            <h3 class="card-title"><span>🔬</span> Indexed Clinical Biomarkers & Reference Intervals</h3>
+          </div>
+          <div class="grid-2" id="kb-parameters-grid" style="gap: 0.85rem;">
+            <p style="color: var(--gray-500);">Loading biomarker dictionary...</p>
+          </div>
         </div>
 
         <!-- Reference Range Limitations Principles Guide -->
@@ -281,7 +294,7 @@
             <h3 class="card-title"><span>⚖️</span> Core Principles of Interpreting Reference Ranges & Their Limitations</h3>
           </div>
           <div class="grid-2" id="kb-principles-grid" style="gap: 1rem;">
-            <!-- Populated by JS -->
+            <p style="color: var(--gray-500);">Loading clinical principles...</p>
           </div>
         </div>
 
@@ -291,7 +304,7 @@
             <h3 class="card-title"><span>🏛️</span> Reliable Medical Reference Materials</h3>
           </div>
           <div id="kb-references-list" style="display: flex; flex-direction: column; gap: 0.75rem;">
-            <!-- Populated by JS -->
+            <p style="color: var(--gray-500);">Loading references...</p>
           </div>
         </div>
       </section>
@@ -402,7 +415,7 @@
               <select class="form-select" id="chat-report-selector" onchange="onChatReportSelected()" style="width: auto; min-width: 210px; font-size: 0.78rem; padding: 0.32rem 0.6rem;" title="Select active medical report for RAG context">
                 <option value="">📄 No report selected (auto)</option>
               </select>
-              <span class="active-report-badge" id="chat-active-report-badge" style="display: none;">
+              <span class="active-report-badge" id="chat-active-report-badge">
                 📄 No report loaded
               </span>
               <label style="font-size: 0.78rem; color: var(--gray-600); display: flex; align-items: center; gap: 0.3rem; cursor: pointer;">
@@ -603,7 +616,7 @@
 
   </main>
 
-  <script src="/static/js/app.js"></script>
+  <script src="/static/js/app.js?v=20261201b"></script>
 </body>
 </html>
 

@@ -106,10 +106,12 @@ def inspect_request_for_bots(request: Request) -> Optional[JSONResponse]:
                 content={"error": "Access Denied", "detail": f"Automated bot signature identified ({bad_ua}). Access blocked."}
             )
 
-    # 3. Rate limiting check
-    limit_resp = rate_limiter.check_rate_limit(client_ip, request.method)
-    if limit_resp:
-        return limit_resp
+    # 3. Rate limiting check (skip static assets so UI loads never exhaust API budget)
+    req_path = str(getattr(request.url, "path", request.url))
+    if not req_path.startswith("/static/") and req_path != "/favicon.ico":
+        limit_resp = rate_limiter.check_rate_limit(client_ip, request.method)
+        if limit_resp:
+            return limit_resp
 
     return None
 

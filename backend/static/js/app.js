@@ -15,6 +15,7 @@ document.addEventListener("DOMContentLoaded", () => {
   loadDoctors();
   loadRecentReportsList();
   loadChatReportOptions();
+  loadMedicalKnowledgeBase();
   loadAgentReadiness();
   initVoiceRecognition();
 
@@ -171,13 +172,22 @@ async function uploadAndAnalyze() {
       body: formData
     });
 
-    const data = await response.json();
+    const rawText = await response.text();
+    let data = {};
+    try {
+      data = rawText ? JSON.parse(rawText) : {};
+    } catch (parseErr) {
+      showLoader(false);
+      alert(`Analysis failed (HTTP ${response.status}). Server returned invalid JSON.`);
+      return;
+    }
+
     showLoader(false);
 
-    if (data.success) {
+    if (response.ok && data.success && data.record) {
       renderAnalysis(data.record);
     } else {
-      alert("Analysis failed: " + (data.detail || "Unknown error"));
+      alert("Analysis failed: " + (data.detail || data.error || `HTTP ${response.status}`));
     }
   } catch (error) {
     showLoader(false);
@@ -215,7 +225,15 @@ function showLoader(visible) {
 // Render Analysis in Patient Portal
 function renderAnalysis(record) {
   currentReport = record;
-  const analysis = record.analysis;
+  const analysis = record.analysis || {};
+
+  // Update RAG Chatbot active report badge & dropdown immediately so RAG always sees the report
+  const chatBadge = document.getElementById("chat-active-report-badge");
+  if (chatBadge) {
+    chatBadge.innerText = `📄 Active: ${record.patient_name || 'Patient'} (${record.token})`;
+    chatBadge.classList.add("active");
+  }
+  loadChatReportOptions(record.id);
 
   document.getElementById("analysis-placeholder").style.display = "none";
   document.getElementById("analysis-results-container").style.display = "block";
@@ -239,7 +257,8 @@ function renderAnalysis(record) {
   const tbody = document.getElementById("param-table-body");
   tbody.innerHTML = "";
 
-  (analysis.parameters || []).forEach(p => {
+  const paramsList = Array.isArray(analysis.parameters) ? analysis.parameters : [];
+  paramsList.forEach(p => {
     const tr = document.createElement("tr");
 
     let badgeClass = "badge-normal";
@@ -249,17 +268,17 @@ function renderAnalysis(record) {
     else if (statusLower.includes("borderline")) badgeClass = "badge-borderline";
 
     const limitationsHtml = p.biological_limitations ? 
-      `<div style="font-size: 0.76rem; color: #b45309; margin-top: 3px;">⚠️ <em>Pre-analytical variation: ${p.biological_limitations}</em></div>` : "";
+      `<div style="font-size: 0.76rem; color: #b45309; margin-top: 3px;">⚠️ <em>Pre-analytical variation: ${escapeHtml(p.biological_limitations)}</em></div>` : "";
 
     tr.innerHTML = `
       <td>
-        <div class="param-name">${p.name}</div>
-        <div class="param-desc">${p.explanation || ""}</div>
+        <div class="param-name">${escapeHtml(p.name || "")}</div>
+        <div class="param-desc">${escapeHtml(p.explanation || "")}</div>
         ${limitationsHtml}
       </td>
-      <td><strong>${p.value}</strong></td>
-      <td style="color: var(--gray-600);">${p.reference_range || "N/A"}</td>
-      <td><span class="badge ${badgeClass}">${p.status || "Normal"}</span></td>
+      <td><strong>${escapeHtml(String(p.value ?? ""))}</strong></td>
+      <td style="color: var(--gray-600);">${escapeHtml(p.reference_range || "N/A")}</td>
+      <td><span class="badge ${badgeClass}">${escapeHtml(p.status || "Normal")}</span></td>
     `;
     tbody.appendChild(tr);
   });
@@ -267,18 +286,20 @@ function renderAnalysis(record) {
   // Observations
   const obsList = document.getElementById("general-obs-list");
   obsList.innerHTML = "";
-  (analysis.general_observations || []).forEach(obs => {
+  const observations = Array.isArray(analysis.general_observations) ? analysis.general_observations : [];
+  observations.forEach(obs => {
     const li = document.createElement("li");
-    li.innerText = obs;
+    li.innerText = typeof obs === "string" ? obs : JSON.stringify(obs);
     obsList.appendChild(li);
   });
 
   // Questions for doctor
   const qList = document.getElementById("doctor-questions-list");
   qList.innerHTML = "";
-  (analysis.questions_for_doctor || []).forEach(q => {
+  const doctorQs = Array.isArray(analysis.questions_for_doctor) ? analysis.questions_for_doctor : [];
+  doctorQs.forEach(q => {
     const li = document.createElement("li");
-    li.innerText = q;
+    li.innerText = typeof q === "string" ? q : JSON.stringify(q);
     qList.appendChild(li);
   });
 
@@ -286,13 +307,13 @@ function renderAnalysis(record) {
   const limList = document.getElementById("reference-limitations-list");
   if (limList) {
     limList.innerHTML = "";
-    const limitations = analysis.reference_range_limitations || [];
+    const limitations = Array.isArray(analysis.reference_range_limitations) ? analysis.reference_range_limitations : [];
     if (limitations.length === 0) {
       limList.innerHTML = `<li>Reference intervals represent a 95% statistical confidence interval of a healthy population; single slight deviations are common and non-diagnostic.</li>`;
     } else {
       limitations.forEach(lim => {
         const li = document.createElement("li");
-        li.innerText = lim;
+        li.innerText = typeof lim === "string" ? lim : JSON.stringify(lim);
         limList.appendChild(li);
       });
     }
@@ -302,15 +323,15 @@ function renderAnalysis(record) {
   const sourcesContainer = document.getElementById("sources-cited-badges");
   if (sourcesContainer) {
     sourcesContainer.innerHTML = "";
-    const sources = analysis.authoritative_sources || [];
+    const sources = Array.isArray(analysis.authoritative_sources) ? analysis.authoritative_sources : [];
     sources.forEach(s => {
       const span = document.createElement("a");
-      span.href = s.url || "#";
+      span.href = (s && s.url) ? s.url : "#";
       span.target = "_blank";
       span.className = "chip-btn";
       span.style.fontSize = "0.72rem";
       span.style.textDecoration = "none";
-      span.innerText = `📖 ${s.organization || s.resource || s}`;
+      span.innerText = `📖 ${(s && (s.organization || s.resource)) || s}`;
       sourcesContainer.appendChild(span);
     });
   }
@@ -327,14 +348,6 @@ function renderAnalysis(record) {
   // Pre-fill appointment token
   document.getElementById("appt-report-token").value = record.token;
   document.getElementById("appt-patient-name").value = record.patient_name || "";
-
-  // Update RAG Chatbot active report badge & dropdown
-  const chatBadge = document.getElementById("chat-active-report-badge");
-  if (chatBadge) {
-    chatBadge.innerText = `📄 Active: ${record.patient_name || 'Patient'} (${record.token})`;
-    chatBadge.classList.add("active");
-  }
-  loadChatReportOptions(record.id);
 }
 
 function copyToken() {
@@ -855,27 +868,47 @@ async function loadAgentReadiness() {
 
 async function loadChatReportOptions(preferredId = null) {
   const selector = document.getElementById("chat-report-selector");
+  const chatBadge = document.getElementById("chat-active-report-badge");
   if (!selector) return;
+
   try {
     const res = await fetch("/api/reports");
-    const reports = await res.json();
-    const activeId = preferredId || selector.value || (currentReport ? currentReport.id : "");
+    const reports = res.ok ? await res.json() : [];
+    const safeReports = Array.isArray(reports) ? [...reports] : [];
 
-    selector.innerHTML = `<option value="">📄 Auto-detect / Latest Report</option>`;
-    reports.forEach(r => {
+    // Ensure currentReport is always present in list even if fetch returned stale/empty
+    if (currentReport && currentReport.id && !safeReports.some(r => r.id === currentReport.id)) {
+      safeReports.unshift(currentReport);
+    }
+
+    const activeId = preferredId || (currentReport ? currentReport.id : "") || selector.value;
+
+    selector.innerHTML = `<option value="">📄 Auto-detect / Latest Report (${safeReports.length} stored)</option>`;
+    safeReports.forEach(r => {
       const opt = document.createElement("option");
       opt.value = r.id;
       const title = r.analysis?.report_title || r.filename || "Report";
-      opt.innerText = `📄 ${r.patient_name} (${r.token}) — ${title.slice(0, 28)}`;
+      opt.innerText = `📄 ${r.patient_name || 'Patient'} (${r.token}) — ${title.slice(0, 28)}`;
       selector.appendChild(opt);
     });
 
-    if (activeId) {
+    if (activeId && safeReports.some(r => r.id === activeId)) {
       selector.value = activeId;
-    } else if (reports.length > 0 && !currentReport) {
-      // Auto-select latest report so questions work immediately
-      currentReport = reports[0];
-      selector.value = reports[0].id;
+      const chosen = safeReports.find(r => r.id === activeId);
+      if (chosen) currentReport = chosen;
+    } else if (safeReports.length > 0) {
+      currentReport = safeReports[0];
+      selector.value = safeReports[0].id;
+    }
+
+    if (chatBadge) {
+      if (currentReport) {
+        chatBadge.innerText = `📄 Active: ${currentReport.patient_name || 'Patient'} (${currentReport.token})`;
+        chatBadge.classList.add("active");
+      } else {
+        chatBadge.innerText = "📄 No report loaded";
+        chatBadge.classList.remove("active");
+      }
     }
   } catch (e) {
     console.warn("Failed loading chat report options:", e);
@@ -1131,71 +1164,116 @@ function speakText(text) {
 // MEDICAL KNOWLEDGE BASE & LAB GUIDE LOADER
 // ==========================================
 async function loadMedicalKnowledgeBase() {
+  const panelsGrid = document.getElementById("kb-panels-grid");
+  const paramsGrid = document.getElementById("kb-parameters-grid");
+  const principlesGrid = document.getElementById("kb-principles-grid");
+  const refList = document.getElementById("kb-references-list");
+
   try {
     const res = await fetch("/api/knowledge-base");
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status} loading knowledge base`);
+    }
     const kb = await res.json();
 
     // 1. Render Panels Grid
-    const panelsGrid = document.getElementById("kb-panels-grid");
-    if (panelsGrid && kb.panels) {
-      panelsGrid.innerHTML = Object.entries(kb.panels).map(([key, p]) => `
-        <div class="card">
-          <div class="card-header">
-            <h3 class="card-title" style="font-size: 1.05rem;">
-              <span>${key === 'cbc' ? '🩸' : (key === 'thyroid' ? '🦋' : (key === 'liver' ? '🫀' : (key === 'kidney' ? '🧪' : '📊')))}</span>
-              ${p.name}
-            </h3>
-            <span class="badge badge-normal" style="font-size: 0.7rem;">Clinical Panel</span>
+    if (panelsGrid) {
+      const panelEntries = kb && kb.panels ? Object.entries(kb.panels) : [];
+      if (panelEntries.length === 0) {
+        panelsGrid.innerHTML = `<div class="card"><p style="color: var(--gray-600);">No clinical panels found in knowledge base.</p></div>`;
+      } else {
+        panelsGrid.innerHTML = panelEntries.map(([key, p]) => `
+          <div class="card">
+            <div class="card-header">
+              <h3 class="card-title" style="font-size: 1.05rem;">
+                <span>${key === 'cbc' ? '🩸' : (key === 'thyroid' ? '🦋' : (key === 'liver' ? '🫀' : (key === 'kidney' ? '🧪' : '📊')))}</span>
+                ${escapeHtml(p.name || key)}
+              </h3>
+              <span class="badge badge-normal" style="font-size: 0.7rem;">Clinical Panel</span>
+            </div>
+            <p style="font-size: 0.88rem; color: var(--gray-700); margin-bottom: 0.75rem; line-height: 1.5;">
+              ${escapeHtml(p.clinical_overview || "")}
+            </p>
+            <div style="background: var(--gray-50); padding: 0.65rem 0.85rem; border-radius: 8px; font-size: 0.8rem; margin-bottom: 0.65rem;">
+              <strong>Clinical Purpose:</strong> ${escapeHtml(p.clinical_purpose || "")}
+            </div>
+            <div style="font-size: 0.78rem; color: var(--gray-600); margin-bottom: 0.5rem;">
+              <strong>Key Indicators:</strong> ${Array.isArray(p.primary_indicators) ? p.primary_indicators.map(escapeHtml).join(" • ") : ""}
+            </div>
+            <div style="font-size: 0.75rem; color: var(--primary-dark); font-weight: 600;">
+              📖 Reference Source: ${escapeHtml(p.reference_source || "")}
+            </div>
           </div>
-          <p style="font-size: 0.88rem; color: var(--gray-700); margin-bottom: 0.75rem; line-height: 1.5;">
-            ${p.clinical_overview}
-          </p>
-          <div style="background: var(--gray-50); padding: 0.65rem 0.85rem; border-radius: 8px; font-size: 0.8rem; margin-bottom: 0.65rem;">
-            <strong>Clinical Purpose:</strong> ${p.clinical_purpose}
-          </div>
-          <div style="font-size: 0.78rem; color: var(--gray-600); margin-bottom: 0.5rem;">
-            <strong>Key Indicators:</strong> ${p.primary_indicators ? p.primary_indicators.join(" • ") : ""}
-          </div>
-          <div style="font-size: 0.75rem; color: var(--primary-dark); font-weight: 600;">
-            📖 Reference Source: ${p.reference_source}
-          </div>
-        </div>
-      `).join("");
+        `).join("");
+      }
     }
 
-    // 2. Render Core Interpretation Principles Grid
-    const principlesGrid = document.getElementById("kb-principles-grid");
-    if (principlesGrid && kb.reference_range_limitations_guide?.core_principles) {
-      principlesGrid.innerHTML = kb.reference_range_limitations_guide.core_principles.map((cp, idx) => `
-        <div style="background: var(--gray-50); border: 1px solid var(--gray-200); border-radius: 10px; padding: 1rem;">
-          <h4 style="font-size: 0.92rem; font-weight: 700; color: #0f766e; margin-bottom: 0.35rem;">
-            ${idx + 1}. ${cp.principle}
-          </h4>
-          <p style="font-size: 0.84rem; color: var(--gray-700); line-height: 1.5;">
-            ${cp.explanation}
-          </p>
-        </div>
-      `).join("");
+    // 2. Render Biomarker Dictionary Grid
+    if (paramsGrid) {
+      const paramEntries = kb && kb.parameters ? Object.entries(kb.parameters) : [];
+      if (paramEntries.length === 0) {
+        paramsGrid.innerHTML = `<p style="color: var(--gray-600);">No biomarkers loaded.</p>`;
+      } else {
+        paramsGrid.innerHTML = paramEntries.map(([pid, param]) => `
+          <div style="background: var(--gray-50); border: 1px solid var(--gray-200); border-radius: 10px; padding: 0.9rem;">
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; margin-bottom: 0.35rem;">
+              <strong style="font-size: 0.92rem; color: var(--gray-800);">${escapeHtml(param.canonical_name || pid)}</strong>
+              <span class="badge badge-normal" style="font-size: 0.68rem;">${escapeHtml((param.panel || "general").toUpperCase())}</span>
+            </div>
+            <div style="font-size: 0.78rem; color: var(--primary-dark); font-weight: 600; margin-bottom: 0.35rem;">
+              Ref: ${escapeHtml(param.standard_reference_interval || "N/A")}
+            </div>
+            <p style="font-size: 0.82rem; color: var(--gray-700); line-height: 1.45;">
+              ${escapeHtml(param.clinical_definition || "")}
+            </p>
+          </div>
+        `).join("");
+      }
     }
 
-    // 3. Render Authoritative References
-    const refList = document.getElementById("kb-references-list");
-    if (refList && kb.reference_range_limitations_guide?.authoritative_references) {
-      refList.innerHTML = kb.reference_range_limitations_guide.authoritative_references.map(r => `
-        <div style="display: flex; justify-content: space-between; align-items: center; padding: 0.75rem 1rem; background: var(--gray-50); border: 1px solid var(--gray-200); border-radius: 8px; flex-wrap: wrap; gap: 0.5rem;">
-          <div>
-            <strong style="font-size: 0.92rem; color: var(--gray-800); display: block;">${r.organization}</strong>
-            <span style="font-size: 0.82rem; color: var(--gray-600);">${r.resource}</span>
+    // 3. Render Core Interpretation Principles Grid
+    if (principlesGrid) {
+      const principles = kb?.reference_range_limitations_guide?.core_principles || [];
+      principlesGrid.innerHTML = principles.length > 0
+        ? principles.map((cp, idx) => `
+          <div style="background: var(--gray-50); border: 1px solid var(--gray-200); border-radius: 10px; padding: 1rem;">
+            <h4 style="font-size: 0.92rem; font-weight: 700; color: #0f766e; margin-bottom: 0.35rem;">
+              ${idx + 1}. ${escapeHtml(cp.principle || "")}
+            </h4>
+            <p style="font-size: 0.84rem; color: var(--gray-700); line-height: 1.5;">
+              ${escapeHtml(cp.explanation || "")}
+            </p>
           </div>
-          <a href="${r.url}" target="_blank" class="btn btn-outline btn-sm" style="font-size: 0.78rem; text-decoration: none;">
-            Explore Guidelines ↗
-          </a>
-        </div>
-      `).join("");
+        `).join("")
+        : `<p style="color: var(--gray-600);">No principles available.</p>`;
+    }
+
+    // 4. Render Authoritative References
+    if (refList) {
+      const refs = kb?.reference_range_limitations_guide?.authoritative_references || [];
+      refList.innerHTML = refs.length > 0
+        ? refs.map(r => `
+          <div style="display: flex; justify-content: space-between; align-items: center; padding: 0.75rem 1rem; background: var(--gray-50); border: 1px solid var(--gray-200); border-radius: 8px; flex-wrap: wrap; gap: 0.5rem;">
+            <div>
+              <strong style="font-size: 0.92rem; color: var(--gray-800); display: block;">${escapeHtml(r.organization || "")}</strong>
+              <span style="font-size: 0.82rem; color: var(--gray-600);">${escapeHtml(r.resource || "")}</span>
+            </div>
+            <a href="${escapeHtml(r.url || "#")}" target="_blank" class="btn btn-outline btn-sm" style="font-size: 0.78rem; text-decoration: none;">
+              Explore Guidelines ↗
+            </a>
+          </div>
+        `).join("")
+        : `<p style="color: var(--gray-600);">No references available.</p>`;
     }
 
   } catch (e) {
     console.error("Failed to load medical knowledge base:", e);
+    if (panelsGrid) {
+      panelsGrid.innerHTML = `<div class="card"><p style="color: #b91c1c;">Unable to load Medical Knowledge Base (${escapeHtml(e.message)}). Click Refresh to retry.</p></div>`;
+    }
+    if (paramsGrid) paramsGrid.innerHTML = "";
+    if (principlesGrid) principlesGrid.innerHTML = "";
+    if (refList) refList.innerHTML = "";
   }
 }
 
