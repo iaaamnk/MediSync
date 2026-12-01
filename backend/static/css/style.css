@@ -966,3 +966,68 @@ body {
   color: white;
   animation: pulse-ring 1.5s infinite;
 }
+
+.chat-bubble code {
+  background: var(--gray-100);
+  color: #0f766e;
+  padding: 0.1rem 0.35rem;
+  border-radius: 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.84em;
+}
+
+.agent-trace-details {
+  margin-top: 0.65rem;
+  padding: 0.45rem 0.7rem;
+  background: #f8fafc;
+  border: 1px solid var(--gray-200);
+  border-radius: 8px;
+  font-size: 0.76rem;
+  color: var(--gray-600);
+}
+
+.agent-trace-details summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--primary-dark);
+  outline: none;
+}
+
+.agent-trace-list {
+  margin: 0.35rem 0 0 1rem;
+  padding-left: 0.4rem;
+}
+
+.doc-booking-card-inline .doc-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.doc-booking-card-inline .doc-name {
+  font-weight: 700;
+  color: var(--gray-800);
+  font-size: 0.94rem;
+}
+
+.doc-booking-card-inline .doc-spec {
+  font-size: 0.8rem;
+  color: var(--primary-dark);
+  font-weight: 600;
+}
+
+.doc-booking-card-inline .doc-slots {
+  font-size: 0.76rem;
+  color: var(--gray-600);
+  margin-top: 2px;
+}
+
+.appt-confirmed-card-inline {
+  margin-top: 0.75rem;
+  padding: 0.85rem 1rem;
+  background: #ecfdf5;
+  border: 1px solid #6ee7b7;
+  border-radius: 10px;
+  font-size: 0.84rem;
+  color: #065f46;
+}

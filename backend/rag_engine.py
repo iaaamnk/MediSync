@@ -79,6 +79,17 @@ class MedicalRAGEngine:
                 "keywords": ["reference range", "limitations", "confidence interval", "pre-analytical", "assay", "false positive", "cutoff"]
             })
 
+        # 4. Index Authoritative References
+        for idx, ref in enumerate(guide.get("authoritative_references", [])):
+            chunks.append({
+                "chunk_id": f"ref_{idx}",
+                "type": "authoritative_reference",
+                "title": ref.get("organization", ""),
+                "content": f"{ref.get('organization')} - {ref.get('resource')} ({ref.get('url', '')})",
+                "source": ref.get("organization", "Medical Guideline"),
+                "keywords": ["source", "reference", "guideline", "citation", ref.get("organization", "").lower()]
+            })
+
         return chunks
 
     def retrieve_context_for_parameters(self, detected_parameters: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -158,6 +169,118 @@ class MedicalRAGEngine:
                     elif word in chunk_text:
                         score += 2
 
+            if score > 0:
+                scored.append((score, chunk))
+
+        scored.sort(key=lambda x: x[0], reverse=True)
+        return [item[1] for item in scored[:top_k]]
+
+    def build_report_chunks(self, report_data: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """
+        Chunks a patient's medical report into searchable sections:
+        metadata, parameters, general observations, doctor questions, doctor notes, and raw text lines.
+        """
+        if not report_data:
+            return []
+
+        chunks = []
+        analysis = report_data.get("analysis", {})
+
+        # 1. Metadata & Summary Chunk
+        chunks.append({
+            "section": "metadata_and_summary",
+            "title": analysis.get("report_title", "Medical Report Overview"),
+            "content": (
+                f"Patient: {report_data.get('patient_name', 'Unknown')} | "
+                f"Token: {report_data.get('token', 'N/A')} | "
+                f"File: {report_data.get('filename', 'N/A')} | "
+                f"Sample Date: {analysis.get('sample_date_detected') or report_data.get('created_at', 'N/A')} | "
+                f"Report Notes: {report_data.get('report_notes') or 'None'} | "
+                f"Overview: {analysis.get('summary_overview', '')}"
+            )
+        })
+
+        # 2. Individual Parameters
+        for p in analysis.get("parameters", []):
+            chunks.append({
+                "section": "parameter",
+                "title": p.get("name", "Parameter"),
+                "status": p.get("status", "Normal"),
+                "content": (
+                    f"{p.get('name')}: Observed {p.get('value')} | "
+                    f"Reference Range: {p.get('reference_range')} | "
+                    f"Status: {p.get('status')} | "
+                    f"Explanation: {p.get('explanation', '')} | "
+                    f"Pre-analytical notes: {p.get('biological_limitations', '')}"
+                )
+            })
+
+        # 3. General Observations & Doctor Questions
+        for idx, obs in enumerate(analysis.get("general_observations", [])):
+            chunks.append({
+                "section": "observation",
+                "title": f"General Observation {idx + 1}",
+                "content": obs
+            })
+        for idx, q in enumerate(analysis.get("questions_for_doctor", [])):
+            chunks.append({
+                "section": "doctor_question",
+                "title": f"Suggested Question {idx + 1}",
+                "content": q
+            })
+
+        # 4. Doctor Consultation Notes attached to report
+        for note in report_data.get("doctor_notes", []):
+            chunks.append({
+                "section": "doctor_note",
+                "title": f"Doctor Note by {note.get('doctor_name', 'Physician')}",
+                "content": f"{note.get('doctor_name', 'Physician')} ({note.get('created_at', '')}): {note.get('notes', '')}"
+            })
+
+        # 5. Raw extracted lines (catches remarks, lab ref IDs, age/sex, and any unlisted values)
+        raw_text = report_data.get("extracted_raw_text", "") or ""
+        for idx, line in enumerate(raw_text.splitlines()):
+            clean_line = line.strip()
+            if clean_line:
+                chunks.append({
+                    "section": "raw_report_line",
+                    "title": f"Report Line {idx + 1}",
+                    "content": clean_line
+                })
+
+        return chunks
+
+    def search_report(self, report_data: Optional[Dict[str, Any]], query: str, top_k: int = 8) -> List[Dict[str, Any]]:
+        """
+        Searches across all sections of the patient's active report (parameters, raw lines, notes, metadata).
+        """
+        if not report_data:
+            return []
+
+        chunks = self.build_report_chunks(report_data)
+        stopwords = {
+            "what", "when", "where", "which", "who", "whom", "whose", "why", "how",
+            "are", "is", "was", "were", "be", "been", "being", "have", "has", "had",
+            "do", "does", "did", "can", "could", "will", "would", "should", "may", "might",
+            "the", "and", "but", "for", "nor", "with", "from", "into", "about", "on", "in",
+            "at", "to", "of", "my", "me", "your", "this", "that", "these", "those", "any",
+            "all", "there", "here", "explain", "tell", "show", "give", "please"
+        }
+        raw_words = re.findall(r'\w+', query.lower())
+        query_words = [w for w in raw_words if len(w) >= 2 and w not in stopwords]
+        if not query_words:
+            query_words = [w for w in raw_words if len(w) >= 2]
+        if not query_words:
+            return chunks[:top_k]
+
+        scored = []
+        for chunk in chunks:
+            text_lower = f"{chunk.get('title', '')} {chunk.get('content', '')}".lower()
+            score = 0
+            for w in query_words:
+                stem = w[:-1] if len(w) > 4 and w.endswith("s") else w
+                if w in text_lower or (stem != w and stem in text_lower):
+                    score += 5 if chunk.get("section") in ("parameter", "doctor_note", "metadata_and_summary") else 3
             if score > 0:
                 scored.append((score, chunk))
 

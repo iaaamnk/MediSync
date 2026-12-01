@@ -28,9 +28,9 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with SingleTi
   String _selectedDate = "2026-11-05";
   String _selectedTime = "10:00 AM";
 
-  // Voice Query
+  // Agentic RAG Chatbot State
   final _voiceQueryCtrl = TextEditingController();
-  String? _voiceResponse;
+  final List<Map<String, dynamic>> _chatMessages = [];
   bool _isVoiceLoading = false;
 
   @override
@@ -88,17 +88,36 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with SingleTi
   }
 
   Future<void> _askVoice(String text) async {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty || _isVoiceLoading) return;
+
+    final historyPayload = _chatMessages
+        .map((m) => <String, String>{
+              "role": (m["role"] ?? "user").toString(),
+              "content": (m["content"] ?? "").toString(),
+            })
+        .toList();
+
     setState(() {
+      _chatMessages.add({"role": "user", "content": trimmed});
       _isVoiceLoading = true;
-      _voiceResponse = null;
     });
+
     final res = await ApiService.sendChatMessage(
-      message: text,
+      message: trimmed,
       reportId: _currentReport?.id,
+      history: historyPayload,
     );
+
     setState(() {
       _isVoiceLoading = false;
-      _voiceResponse = res?['reply'] ?? "Could not generate response.";
+      _chatMessages.add({
+        "role": "assistant",
+        "content": res?['reply'] ?? "Could not generate response.",
+        "source": res?['source'] ?? "MediSync Agentic RAG",
+        "agent_steps": res?['agent_steps'] ?? [],
+        "doctor_recommendation": res?['doctor_recommendation'],
+      });
     });
   }
 
@@ -449,76 +468,149 @@ class _PatientPortalScreenState extends State<PatientPortalScreen> with SingleTi
   }
 
   Widget _buildVoiceTab() {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        children: [
-          const SizedBox(height: 20),
-          GestureDetector(
-            onTap: () => _askVoice("Explain my latest laboratory findings in simple non-diagnostic terms."),
-            child: CircleAvatar(
-              radius: 40,
-              backgroundColor: const Color(0xFF0D9488),
-              child: const Icon(Icons.mic, size: 40, color: Colors.white),
+    return Column(
+      children: [
+        if (_currentReport != null)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            color: const Color(0xFFF0FDFA),
+            child: Text(
+              "Active Report: ${_currentReport!.patientName} (${_currentReport!.token})",
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFF0F766E)),
             ),
           ),
-          const SizedBox(height: 12),
-          const Text("Tap Microphone or type below", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-          const SizedBox(height: 16),
-          Wrap(
-            spacing: 8,
-            children: [
-              ActionChip(label: const Text("What is Hemoglobin?"), onPressed: () => _askVoice("What does hemoglobin measure?")),
-              ActionChip(label: const Text("Why fasting glucose?"), onPressed: () => _askVoice("Why is fasting glucose important?")),
-            ],
+        Expanded(
+          child: _chatMessages.isEmpty
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const CircleAvatar(
+                          radius: 34,
+                          backgroundColor: Color(0xFF0D9488),
+                          child: Icon(Icons.smart_toy, size: 34, color: Colors.white),
+                        ),
+                        const SizedBox(height: 12),
+                        const Text("MediSync Gemini Agentic RAG", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17)),
+                        const SizedBox(height: 6),
+                        Text(
+                          "Ask any question about your report values, remarks, doctor notes, or specialist booking.",
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: Colors.grey.shade600, fontSize: 13),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              : ListView.builder(
+                  padding: const EdgeInsets.all(12),
+                  itemCount: _chatMessages.length,
+                  itemBuilder: (context, idx) {
+                    final msg = _chatMessages[idx];
+                    final isUser = msg["role"] == "user";
+                    final docRec = msg["doctor_recommendation"] as Map<String, dynamic>?;
+                    final steps = (msg["agent_steps"] as List<dynamic>?) ?? [];
+                    return Align(
+                      alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
+                      child: Container(
+                        margin: const EdgeInsets.symmetric(vertical: 6),
+                        padding: const EdgeInsets.all(12),
+                        constraints: const BoxConstraints(maxWidth: 420),
+                        decoration: BoxDecoration(
+                          color: isUser ? const Color(0xFF0D9488) : const Color(0xFFF0FDFA),
+                          borderRadius: BorderRadius.circular(12),
+                          border: isUser ? null : Border.all(color: const Color(0xFF99F6E4)),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              (msg["content"] ?? "").toString(),
+                              style: TextStyle(color: isUser ? Colors.white : Colors.black87, fontSize: 13.5, height: 1.4),
+                            ),
+                            if (!isUser && docRec != null) ...[
+                              const SizedBox(height: 8),
+                              ElevatedButton.icon(
+                                icon: const Icon(Icons.calendar_today, size: 14),
+                                label: Text("Book ${docRec['name']}"),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: const Color(0xFF0D9488),
+                                  foregroundColor: Colors.white,
+                                ),
+                                onPressed: () {
+                                  setState(() {
+                                    _selectedDoctorId = docRec['id']?.toString();
+                                    if (_currentReport != null) {
+                                      _tokenCtrl.text = _currentReport!.token;
+                                    }
+                                  });
+                                  _tabController.animateTo(1);
+                                },
+                              ),
+                            ],
+                            if (!isUser && steps.isNotEmpty) ...[
+                              const SizedBox(height: 6),
+                              Text(
+                                "${msg['source'] ?? 'Agentic RAG'} (${steps.length} tool steps)",
+                                style: TextStyle(fontSize: 11, color: Colors.teal.shade800, fontWeight: FontWeight.w600),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+        ),
+        if (_isVoiceLoading) const LinearProgressIndicator(color: Color(0xFF0D9488)),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                ActionChip(label: const Text("Summarize Report"), onPressed: () => _askVoice("Summarize my entire medical report including all values and remarks")),
+                const SizedBox(width: 6),
+                ActionChip(label: const Text("Out-of-Range"), onPressed: () => _askVoice("Explain my out-of-range laboratory levels")),
+                const SizedBox(width: 6),
+                ActionChip(label: const Text("Which Doctor?"), onPressed: () => _askVoice("Which doctor should I book an appointment with for my report?")),
+              ],
+            ),
           ),
-          const SizedBox(height: 16),
-          Row(
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+          child: Row(
             children: [
               Expanded(
                 child: TextField(
                   controller: _voiceQueryCtrl,
-                  decoration: const InputDecoration(hintText: "Type medical question...", border: OutlineInputBorder()),
+                  onSubmitted: (val) {
+                    if (val.trim().isNotEmpty) {
+                      _askVoice(val);
+                      _voiceQueryCtrl.clear();
+                    }
+                  },
+                  decoration: const InputDecoration(hintText: "Ask any question about your report...", border: OutlineInputBorder()),
                 ),
               ),
               const SizedBox(width: 8),
               IconButton(
                 icon: const Icon(Icons.send, color: Color(0xFF0D9488)),
                 onPressed: () {
-                  if (_voiceQueryCtrl.text.isNotEmpty) {
+                  if (_voiceQueryCtrl.text.trim().isNotEmpty) {
                     _askVoice(_voiceQueryCtrl.text);
                     _voiceQueryCtrl.clear();
                   }
                 },
-              )
+              ),
             ],
           ),
-          const SizedBox(height: 20),
-          if (_isVoiceLoading) const CircularProgressIndicator(color: Color(0xFF0D9488)),
-          if (_voiceResponse != null)
-            Card(
-              color: const Color(0xFFF0FDFA),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Row(
-                      children: [
-                        Icon(Icons.volume_up, color: Color(0xFF0D9488)),
-                        SizedBox(width: 8),
-                        Text("MediSync Voice Response", style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF0F766E))),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    Text(_voiceResponse!, style: const TextStyle(fontSize: 14, height: 1.4)),
-                  ],
-                ),
-              ),
-            ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }

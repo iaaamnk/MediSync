@@ -25,17 +25,23 @@ class MedGemmaConnector:
         self.gemini_key = os.getenv("GEMINI_API_KEY", "")
         self.active_provider = os.getenv("MODEL_PROVIDER", "auto") # "medgemma", "gemini", "auto"
 
+    def _get_gemini_key(self) -> str:
+        return (self.gemini_key or os.getenv("GEMINI_API_KEY", "")).strip()
+
     async def generate_structured_analysis(
         self,
         extracted_text: str,
         detected_parameters: List[Dict[str, Any]],
         rag_context: Dict[str, Any],
         metadata: Dict[str, Any],
-        filename: str
+        filename: str,
+        file_bytes: Optional[bytes] = None,
+        mime_type: str = "",
+        is_image: bool = False
     ) -> Dict[str, Any]:
         """
         Generates structured medical report analysis by combining the patient's extracted values
-        with verified RAG knowledge base context.
+        with verified RAG knowledge base context. Supports Gemini Vision for image uploads.
         """
         # Try MedGemma if explicitly configured or running locally
         if self.active_provider == "medgemma" or (self.active_provider == "auto" and self.medgemma_key):
@@ -46,10 +52,19 @@ class MedGemmaConnector:
             except Exception as e:
                 print(f"MedGemma call failed or unavailable ({e}). Falling back to grounded RAG synthesis engine.")
 
-        # Try Gemini if key is available
-        if self.gemini_key and self.active_provider in ["gemini", "auto"]:
+        # Try Gemini if key is available (including multimodal image support)
+        gemini_key = self._get_gemini_key()
+        if gemini_key and self.active_provider in ["gemini", "auto"]:
             try:
-                gemini_res = await self._call_gemini_endpoint(extracted_text, detected_parameters, rag_context)
+                gemini_res = await self._call_gemini_endpoint(
+                    extracted_text=extracted_text,
+                    parameters=detected_parameters,
+                    rag_context=rag_context,
+                    gemini_key=gemini_key,
+                    file_bytes=file_bytes,
+                    mime_type=mime_type,
+                    is_image=is_image
+                )
                 if gemini_res:
                     return self._enrich_analysis_payload(gemini_res, detected_parameters, rag_context, metadata, filename, "Gemini-2.5-Flash")
             except Exception as e:
@@ -102,12 +117,31 @@ Return a valid JSON object matching the MediSync clinical analysis format. Never
         self,
         extracted_text: str,
         parameters: List[Dict[str, Any]],
-        rag_context: Dict[str, Any]
+        rag_context: Dict[str, Any],
+        gemini_key: str = "",
+        file_bytes: Optional[bytes] = None,
+        mime_type: str = "",
+        is_image: bool = False
     ) -> Optional[Dict[str, Any]]:
         """
-        Calls Gemini API with RAG-grounded system instructions.
+        Calls Gemini API with RAG-grounded system instructions (supports text, PDF text, and images).
         """
-        from backend.gemini_analyzer import GEMINI_API_URL, GEMINI_FALLBACK_URL
+        import base64
+        from backend.gemini_analyzer import GEMINI_API_URL, GEMINI_FALLBACK_URL, SYSTEM_INSTRUCTION
+
+        key_to_use = gemini_key or self._get_gemini_key()
+        if not key_to_use:
+            return None
+
+        parts = []
+        if is_image and file_bytes:
+            b64_data = base64.b64encode(file_bytes).decode("utf-8")
+            parts.append({
+                "inline_data": {
+                    "mime_type": mime_type if mime_type else "image/jpeg",
+                    "data": b64_data
+                }
+            })
 
         prompt = f"""PATIENT'S OWN REPORT VALUES (PRIMARY SOURCE):
 {extracted_text}
@@ -116,14 +150,15 @@ RETRIEVED MEDICAL KNOWLEDGE BASE CONTEXT (SUPPORTING EDUCATIONAL CONTEXT ONLY):
 {json.dumps(rag_context.get('parameter_contexts', []), indent=2)}
 
 Analyze according to system directives:
-1. Patient's own report is the single source for actual values.
-2. Knowledge base context supplies educational explanations.
+1. Patient's own report (and uploaded image if attached) is the single source for actual values. Extract ALL visible parameters, values, units, and printed ranges.
+2. Knowledge base context supplies educational explanations and pre-analytical limitations.
 3. DO NOT diagnose diseases.
-4. Output strict JSON."""
+4. Output strict JSON matching the clinical analysis schema, also including "extracted_ocr_summary" containing all text/remarks visible on the report."""
+        parts.append({"text": prompt})
 
         payload = {
-            "system_instruction": {"parts": [{"text": MEDGEMMA_SYSTEM_PROMPT}]},
-            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "system_instruction": {"parts": [{"text": f"{MEDGEMMA_SYSTEM_PROMPT}\n\n{SYSTEM_INSTRUCTION}"}]},
+            "contents": [{"role": "user", "parts": parts}],
             "generationConfig": {
                 "response_mime_type": "application/json",
                 "temperature": 0.2
@@ -132,11 +167,12 @@ Analyze according to system directives:
 
         async with httpx.AsyncClient(timeout=35.0) as client:
             for url in [GEMINI_API_URL, GEMINI_FALLBACK_URL]:
-                res = await client.post(f"{url}?key={self.gemini_key}", json=payload)
+                res = await client.post(f"{url}?key={key_to_use}", json=payload)
                 if res.status_code == 200:
                     cand = res.json().get("candidates", [])
                     if cand:
-                        text = cand[0].get("content", {}).get("parts", [{}])[0].get("text", "")
+                        raw_parts = cand[0].get("content", {}).get("parts", [])
+                        text = "".join(p.get("text", "") for p in raw_parts if not p.get("thought"))
                         return json.loads(text)
         return None
 
@@ -221,12 +257,28 @@ Analyze according to system directives:
                 "Are there any specific lifestyle or nutritional adjustments appropriate for my personal profile?"
             ]
 
+        general_observations = []
+        if high_parameters:
+            general_observations.append(
+                f"Indicators observed above standard reference boundaries: {', '.join(high_parameters)}. Discuss biological factors like hydration, fasting timing, or recent exertion with your physician."
+            )
+        if low_parameters:
+            general_observations.append(
+                f"Indicators observed below standard reference boundaries: {', '.join(low_parameters)}. Discuss nutritional status, baseline variability, and follow-up timing with your physician."
+            )
+        if not high_parameters and not low_parameters and formatted_parameters:
+            general_observations.append("All identified biomarkers sit within standard population reference boundaries.")
+        general_observations.append(
+            "Reference ranges describe statistical distributions from healthy cohorts (central 95%); a single borderline value is educational rather than a diagnosis."
+        )
+
         return {
             "report_title": f"Clinical Laboratory Analysis ({filename})",
             "patient_name_detected": patient_name,
             "sample_date_detected": sample_date,
             "ai_engine": "MedGemma Grounded RAG Engine",
             "summary_overview": overview,
+            "general_observations": general_observations,
             "disclaimer": (
                 "MANDATORY MEDICAL DISCLAIMER: This automated AI analysis is for informational and educational purposes only. "
                 "It does NOT provide medical diagnoses, nor does it conclude or confirm the presence of any disease or condition. "

@@ -117,6 +117,27 @@ async def chat_with_rag(req: ChatRequest):
     )
     return result
 
+@app.get("/api/agent-status")
+async def get_agent_status():
+    """
+    Returns non-sensitive readiness telemetry for the Agentic RAG Chatbot.
+    """
+    gemini_ready = bool(rag_chatbot._get_api_key())
+    return {
+        "gemini_agentic_rag": gemini_ready,
+        "engine": "Gemini Agentic RAG (gemini-2.5-flash)" if gemini_ready else "MediSync Agentic RAG Engine",
+        "tools_available": [
+            "get_report_details",
+            "search_report_content",
+            "list_patient_reports",
+            "search_medical_knowledge_base",
+            "get_hospital_doctors",
+            "get_appointments",
+            "select_recommended_doctor",
+            "book_appointment"
+        ]
+    }
+
 @app.get("/api/knowledge-base")
 async def get_medical_knowledge_base():
     """
@@ -146,6 +167,7 @@ async def analyze_report(
         # 1. Document Extraction (PDF & Image table/text parser)
         doc_data = document_extractor.extract_from_bytes(content, filename, file.content_type or "")
         extracted_text = doc_data.get("full_text", "")
+        is_image = doc_data.get("document_type") == "image"
 
         # 2. Extract Metadata & Lab Parameters
         metadata = parameter_parser.extract_metadata(extracted_text)
@@ -157,22 +179,32 @@ async def analyze_report(
         # 3. Retrieve Medical Knowledge Base Context via RAG Engine
         rag_context = rag_engine.retrieve_context_for_parameters(detected_parameters)
 
-        # 4. Generate Grounded Structured Analysis via MedGemma Connector
+        # 4. Generate Grounded Structured Analysis via MedGemma / Gemini Vision Connector
         analysis = await medgemma_connector.generate_structured_analysis(
             extracted_text=extracted_text,
             detected_parameters=detected_parameters,
             rag_context=rag_context,
             metadata=metadata,
-            filename=filename
+            filename=filename,
+            file_bytes=content if is_image else None,
+            mime_type=file.content_type or "",
+            is_image=is_image
         )
+
+        # Preserve full extracted text (including Gemini Vision OCR summary for images)
+        ocr_extra = analysis.pop("extracted_ocr_summary", "") if isinstance(analysis, dict) else ""
+        full_raw_text = f"{extracted_text}\n\n{ocr_extra}".strip() if ocr_extra else extracted_text
+
+        detected_name = analysis.get("patient_name_detected") if isinstance(analysis, dict) else None
+        final_patient_name = metadata.get("patient_name") or detected_name or patient_name
 
         # 5. Store Record in Database
         report_data = {
-            "patient_name": metadata.get("patient_name") or patient_name,
+            "patient_name": final_patient_name,
             "filename": filename,
             "file_path": file_path,
             "report_notes": report_notes,
-            "extracted_raw_text": extracted_text[:2000],
+            "extracted_raw_text": full_raw_text[:50000],
             "analysis": analysis,
             "doctor_notes": []
         }

@@ -14,6 +14,8 @@ document.addEventListener("DOMContentLoaded", () => {
   initHumanInteractionTracking();
   loadDoctors();
   loadRecentReportsList();
+  loadChatReportOptions();
+  loadAgentReadiness();
   initVoiceRecognition();
 
   // Check URL params for direct doctor access
@@ -83,6 +85,8 @@ function switchPatientTab(tabId) {
     loadPatientAppointments();
   } else if (tabId === "kb") {
     loadMedicalKnowledgeBase();
+  } else if (tabId === "voice") {
+    loadChatReportOptions(currentReport ? currentReport.id : null);
   }
 }
 
@@ -324,12 +328,13 @@ function renderAnalysis(record) {
   document.getElementById("appt-report-token").value = record.token;
   document.getElementById("appt-patient-name").value = record.patient_name || "";
 
-  // Update RAG Chatbot active report badge
+  // Update RAG Chatbot active report badge & dropdown
   const chatBadge = document.getElementById("chat-active-report-badge");
   if (chatBadge) {
     chatBadge.innerText = `📄 Active: ${record.patient_name || 'Patient'} (${record.token})`;
     chatBadge.classList.add("active");
   }
+  loadChatReportOptions(record.id);
 }
 
 function copyToken() {
@@ -785,24 +790,31 @@ function escapeHtml(text) {
 function formatChatMarkdown(text) {
   if (!text) return "";
   let formatted = escapeHtml(text);
-  
+
+  // Format headings (### or ##)
+  formatted = formatted.replace(/^###\s?(.*)$/gm, '<h4>$1</h4>');
+  formatted = formatted.replace(/^##\s?(.*)$/gm, '<h3>$1</h3>');
+
+  // Format inline code `code`
+  formatted = formatted.replace(/`([^`]+)`/g, '<code>$1</code>');
+
   // Format bold **text**
   formatted = formatted.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
-  
+
   // Format italics *text*
   formatted = formatted.replace(/\*(.*?)\*/g, '<em>$1</em>');
-  
+
   // Format blockquotes (> note)
   formatted = formatted.replace(/^(&gt;|>)\s?(.*)$/gm, '<blockquote>$2</blockquote>');
-  
-  // Format bullet points (• or -)
+
+  // Format bullet points (•, -, *) and paragraphs
   const lines = formatted.split('\n');
   let inList = false;
   let resultLines = [];
-  
+
   for (let line of lines) {
     const trimmed = line.trim();
-    if (trimmed.startsWith('- ') || trimmed.startsWith('• ')) {
+    if (trimmed.startsWith('- ') || trimmed.startsWith('• ') || trimmed.startsWith('* ')) {
       if (!inList) {
         resultLines.push('<ul style="margin: 0.35rem 0 0.5rem 1rem; padding-left: 0.5rem;">');
         inList = true;
@@ -813,7 +825,9 @@ function formatChatMarkdown(text) {
         resultLines.push('</ul>');
         inList = false;
       }
-      if (trimmed.length > 0) {
+      if (trimmed.startsWith('<h3>') || trimmed.startsWith('<h4>') || trimmed.startsWith('<blockquote>')) {
+        resultLines.push(trimmed);
+      } else if (trimmed.length > 0) {
         resultLines.push(`<p style="margin-bottom: 0.4rem;">${line}</p>`);
       }
     }
@@ -821,8 +835,87 @@ function formatChatMarkdown(text) {
   if (inList) {
     resultLines.push('</ul>');
   }
-  
+
   return resultLines.join('\n');
+}
+
+async function loadAgentReadiness() {
+  try {
+    const res = await fetch("/api/agent-status");
+    const status = await res.json();
+    const badge = document.getElementById("chat-engine-badge");
+    if (badge && status.engine) {
+      badge.innerText = status.gemini_agentic_rag ? "✨ Gemini Agentic RAG" : "🧠 Agentic RAG Engine";
+      badge.title = `Engine: ${status.engine} | Tools: ${(status.tools_available || []).length}`;
+    }
+  } catch (e) {
+    console.warn("Could not fetch agent readiness:", e);
+  }
+}
+
+async function loadChatReportOptions(preferredId = null) {
+  const selector = document.getElementById("chat-report-selector");
+  if (!selector) return;
+  try {
+    const res = await fetch("/api/reports");
+    const reports = await res.json();
+    const activeId = preferredId || selector.value || (currentReport ? currentReport.id : "");
+
+    selector.innerHTML = `<option value="">📄 Auto-detect / Latest Report</option>`;
+    reports.forEach(r => {
+      const opt = document.createElement("option");
+      opt.value = r.id;
+      const title = r.analysis?.report_title || r.filename || "Report";
+      opt.innerText = `📄 ${r.patient_name} (${r.token}) — ${title.slice(0, 28)}`;
+      selector.appendChild(opt);
+    });
+
+    if (activeId) {
+      selector.value = activeId;
+    } else if (reports.length > 0 && !currentReport) {
+      // Auto-select latest report so questions work immediately
+      currentReport = reports[0];
+      selector.value = reports[0].id;
+    }
+  } catch (e) {
+    console.warn("Failed loading chat report options:", e);
+  }
+}
+
+async function onChatReportSelected() {
+  const selector = document.getElementById("chat-report-selector");
+  if (!selector) return;
+  const selectedId = selector.value;
+  if (!selectedId) {
+    currentReport = null;
+    return;
+  }
+  try {
+    const res = await fetch(`/api/reports/${encodeURIComponent(selectedId)}`);
+    if (res.ok) {
+      currentReport = await res.json();
+      const chatBadge = document.getElementById("chat-active-report-badge");
+      if (chatBadge) {
+        chatBadge.innerText = `📄 Active: ${currentReport.patient_name || 'Patient'} (${currentReport.token})`;
+      }
+    }
+  } catch (e) {
+    console.warn("Could not load selected report:", e);
+  }
+}
+
+function clearChatHistory() {
+  chatHistory = [];
+  const msgBox = document.getElementById("chat-messages-box");
+  if (!msgBox) return;
+  msgBox.innerHTML = `
+    <div class="chat-msg-row assistant">
+      <div class="chat-avatar">🩺</div>
+      <div class="chat-bubble">
+        <p>Conversation cleared. Ask me any question about your active medical report, reference ranges, remarks, or booking a specialist appointment!</p>
+      </div>
+    </div>
+  `;
 }
 
 async function submitChatMessage() {
@@ -856,7 +949,7 @@ async function submitChatMessage() {
     <div class="chat-avatar">🩺</div>
     <div class="chat-bubble">
       <p style="color: var(--gray-500); font-style: italic;">
-        <span>🔍</span> Searching laboratory values & clinical knowledge base...
+        <span>🔍</span> Agent inspecting report sections, Medical KB & specialists...
       </p>
     </div>
   `;
@@ -865,14 +958,20 @@ async function submitChatMessage() {
 
   isChatSubmitting = true;
 
+  const selector = document.getElementById("chat-report-selector");
+  const selectedReportId = (selector && selector.value) ? selector.value : (currentReport ? currentReport.id : null);
+  const botTrapEl = document.getElementById("chat-bot-trap");
+  const bot_trap = botTrapEl && botTrapEl.value ? botTrapEl.value : null;
+
   try {
     const res = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         message: message,
-        report_id: currentReport ? currentReport.id : null,
-        history: chatHistory.slice(-8) // Send recent context
+        report_id: selectedReportId,
+        history: chatHistory.slice(-8), // Send recent context
+        bot_trap: bot_trap
       })
     });
 
@@ -886,15 +985,26 @@ async function submitChatMessage() {
       chatHistory.push({ role: "user", content: message });
       chatHistory.push({ role: "assistant", content: data.reply });
 
-      // Render assistant message
-      renderAssistantChatMessage(data.reply, data.doctor_recommendation, data.parameters_cited);
+      // Render assistant message with agentic trace & doctor/booking cards
+      renderAssistantChatMessage(
+        data.reply,
+        data.doctor_recommendation,
+        data.parameters_cited,
+        data.agent_steps,
+        data.source,
+        data.booked_appointment
+      );
+
+      if (data.booked_appointment) {
+        loadPatientAppointments();
+      }
 
       // Text-To-Speech if enabled
       const ttsCheckbox = document.getElementById("chat-tts-toggle");
       if (ttsCheckbox && ttsCheckbox.checked) {
-        // Strip markdown and emojis for speech
         const speechCleanText = data.reply
           .replace(/\*\*/g, "")
+          .replace(/`/g, "")
           .replace(/[•#>\-]/g, "")
           .replace(/[\u{1F600}-\u{1F6FF}]/gu, "");
         speakText(speechCleanText);
@@ -912,29 +1022,52 @@ async function submitChatMessage() {
   }
 }
 
-function renderAssistantChatMessage(replyText, doctorRec, paramsCited) {
+function renderAssistantChatMessage(replyText, doctorRec, paramsCited, agentSteps = [], sourceLabel = "", bookedAppt = null) {
   const msgBox = document.getElementById("chat-messages-box");
   if (!msgBox) return;
 
   const assistantRow = document.createElement("div");
   assistantRow.className = "chat-msg-row assistant";
 
+  let traceHtml = "";
+  if (agentSteps && agentSteps.length > 0) {
+    const stepsItems = agentSteps.map(s => `<li>${escapeHtml(s)}</li>`).join("");
+    traceHtml = `
+      <details class="agent-trace-details">
+        <summary>🤖 ${escapeHtml(sourceLabel || "Agentic RAG")} — ${agentSteps.length} retrieval/tool step${agentSteps.length > 1 ? "s" : ""}</summary>
+        <ul class="agent-trace-list">${stepsItems}</ul>
+      </details>
+    `;
+  }
+
+  let bookedHtml = "";
+  if (bookedAppt) {
+    bookedHtml = `
+      <div class="appt-confirmed-card-inline">
+        <strong>✅ Appointment Confirmed!</strong><br>
+        <span>${escapeHtml(bookedAppt.doctor_name)} (${escapeHtml(bookedAppt.doctor_specialty)})</span><br>
+        <span>📅 ${escapeHtml(bookedAppt.date)} at ${escapeHtml(bookedAppt.time)} • ID: <code>${escapeHtml(bookedAppt.id)}</code></span>
+      </div>
+    `;
+  }
+
   let doctorHtml = "";
-  if (doctorRec) {
-    const availableSlots = doctorRec.available_slots ? doctorRec.available_slots.slice(0, 3).join(", ") : "Flexible slots available";
+  if (doctorRec && !bookedAppt) {
+    const availDays = doctorRec.available_days ? doctorRec.available_days.join(", ") : "Mon - Fri";
+    const availTime = doctorRec.available_time || "Standard Hours";
     doctorHtml = `
       <div class="doc-booking-card-inline">
         <div class="doc-meta">
           <div class="doc-avatar">${doctorRec.avatar || "👨‍⚕️"}</div>
           <div>
-            <div class="doc-name">${doctorRec.name}</div>
-            <div class="doc-spec">${doctorRec.specialty} • ${doctorRec.hospital}</div>
-            <div class="doc-slots">🕒 Available: ${availableSlots}</div>
+            <div class="doc-name">${escapeHtml(doctorRec.name)}</div>
+            <div class="doc-spec">${escapeHtml(doctorRec.specialty)} • ${escapeHtml(doctorRec.hospital)}</div>
+            <div class="doc-slots">🕒 ${escapeHtml(availDays)} (${escapeHtml(availTime)})</div>
           </div>
         </div>
         <div style="margin-top: 0.65rem; text-align: right;">
           <button class="btn btn-primary btn-sm" onclick="bookDoctorInline('${doctorRec.id}', '${doctorRec.name}', '${doctorRec.specialty}')">
-            📅 Book Appointment with ${doctorRec.name} →
+            📅 Book Appointment with ${escapeHtml(doctorRec.name)} →
           </button>
         </div>
       </div>
@@ -945,7 +1078,9 @@ function renderAssistantChatMessage(replyText, doctorRec, paramsCited) {
     <div class="chat-avatar">🩺</div>
     <div class="chat-bubble">
       ${formatChatMarkdown(replyText)}
+      ${bookedHtml}
       ${doctorHtml}
+      ${traceHtml}
     </div>
   `;
 

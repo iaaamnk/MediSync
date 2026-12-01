@@ -391,18 +391,25 @@
             <div class="chat-header-title">
               <span style="font-size: 1.4rem;">🤖</span>
               <div>
-                <h3>MediSync RAG Assistant</h3>
-                <span style="font-size: 0.78rem; color: var(--gray-500);">Evidence-based Lab Explanations & Doctor Appointments</span>
+                <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+                  <h3>MediSync Agentic RAG Assistant</h3>
+                  <span class="badge badge-normal" id="chat-engine-badge" style="font-size: 0.68rem;">Agentic RAG</span>
+                </div>
+                <span style="font-size: 0.78rem; color: var(--gray-500);">Ask any question from your report, medical KB, or book appointments</span>
               </div>
             </div>
-            <div style="display: flex; align-items: center; gap: 0.75rem;">
-              <span class="active-report-badge" id="chat-active-report-badge">
+            <div style="display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
+              <select class="form-select" id="chat-report-selector" onchange="onChatReportSelected()" style="width: auto; min-width: 210px; font-size: 0.78rem; padding: 0.32rem 0.6rem;" title="Select active medical report for RAG context">
+                <option value="">📄 No report selected (auto)</option>
+              </select>
+              <span class="active-report-badge" id="chat-active-report-badge" style="display: none;">
                 📄 No report loaded
               </span>
-              <label style="font-size: 0.8rem; color: var(--gray-600); display: flex; align-items: center; gap: 0.35rem; cursor: pointer;">
-                <input type="checkbox" id="chat-tts-toggle" checked>
-                <span>🔊 Voice Out</span>
+              <label style="font-size: 0.78rem; color: var(--gray-600); display: flex; align-items: center; gap: 0.3rem; cursor: pointer;">
+                <input type="checkbox" id="chat-tts-toggle">
+                <span>🔊 Voice</span>
               </label>
+              <button class="btn btn-outline btn-sm" onclick="clearChatHistory()" title="Reset conversation">🔄 Clear</button>
             </div>
           </div>
 
@@ -412,14 +419,15 @@
             <div class="chat-msg-row assistant">
               <div class="chat-avatar">🩺</div>
               <div class="chat-bubble">
-                <p>Hello! I am your <strong>MediSync RAG Clinical & Appointment Assistant</strong>.</p>
-                <p style="margin-top: 0.4rem;">I can help you with:</p>
+                <p>Hello! I am your <strong>MediSync Gemini Agentic RAG Assistant</strong>.</p>
+                <p style="margin-top: 0.4rem;">Select any uploaded or sample medical report above and ask me <strong>anything</strong> about it:</p>
                 <ul>
-                  <li><strong>Your Lab Levels</strong>: Ask about your test values (e.g. <em>"Why is my creatinine high?"</em>, <em>"Explain my hemoglobin"</em>, <em>"Are my liver enzymes normal?"</em>).</li>
-                  <li><strong>Appointments</strong>: Ask <em>"Which doctor should I see for my report?"</em> or <em>"How do I book a consultation with Dr. Jenkins?"</em>.</li>
+                  <li><strong>Any Question from Your Report</strong>: Lab values, normal vs out-of-range summary, remarks, collection date, doctor notes, or unlisted analytes.</li>
+                  <li><strong>Evidence-Based Education</strong>: Physiological meanings & pre-analytical factors grounded in ADLM, NIH, NKF & AASLD clinical references.</li>
+                  <li><strong>Specialist & Appointment Actions</strong>: Ask <em>"Which doctor should I see?"</em>, <em>"Check my appointments"</em>, or <em>"Book an appointment with Dr. Mehta..."</em>.</li>
                 </ul>
                 <blockquote>
-                  ⚠️ <strong>Medical Guardrail</strong>: I provide educational explanations grounded in standard clinical references. I do not diagnose illnesses. Always consult your attending physician.
+                  ⚠️ <strong>Medical Guardrail</strong>: I provide educational explanations grounded strictly in your report and verified references. I do not diagnose illnesses. Always consult your attending physician.
                 </blockquote>
               </div>
             </div>
@@ -427,22 +435,22 @@
 
           <!-- Quick Action Prompt Chips -->
           <div class="chat-chips-bar">
-            <button class="chip-btn" onclick="sendChatPrompt('Explain my out-of-range laboratory levels')">🩸 Out-of-Range Levels</button>
-            <button class="chip-btn" onclick="sendChatPrompt('Which doctor should I book an appointment with for my report?')">🩺 Which Doctor Should I See?</button>
-            <button class="chip-btn" onclick="sendChatPrompt('What does my Hemoglobin level indicate?')">🩸 Hemoglobin</button>
-            <button class="chip-btn" onclick="sendChatPrompt('What does my TSH level mean?')">🦋 TSH</button>
-            <button class="chip-btn" onclick="sendChatPrompt('Explain my liver enzymes (ALT / AST)')">🫀 Liver Enzymes</button>
-            <button class="chip-btn" onclick="sendChatPrompt('What does my serum creatinine level mean?')">🧪 Creatinine</button>
-            <button class="chip-btn" onclick="sendChatPrompt('How do I schedule an appointment with a specialist?')">📅 How to Book</button>
+            <button class="chip-btn" onclick="sendChatPrompt('Summarize my entire medical report including all values and remarks')">📋 Full Report Summary</button>
+            <button class="chip-btn" onclick="sendChatPrompt('Explain my out-of-range laboratory levels')">🔴 Out-of-Range Levels</button>
+            <button class="chip-btn" onclick="sendChatPrompt('Which doctor should I book an appointment with for my report?')">🩺 Which Doctor?</button>
+            <button class="chip-btn" onclick="sendChatPrompt('What remarks, dates, and doctor notes are on my report?')">📝 Remarks & Notes</button>
+            <button class="chip-btn" onclick="sendChatPrompt('What questions should I ask my doctor based on this report?')">❓ Questions for Doctor</button>
+            <button class="chip-btn" onclick="sendChatPrompt('Check my scheduled appointments')">📅 My Appointments</button>
           </div>
 
           <!-- Chat Input Bar -->
           <div class="chat-input-bar">
+            <input type="text" id="chat-bot-trap" name="bot_trap" style="display:none;" tabindex="-1" autocomplete="off" aria-hidden="true">
             <!-- Voice Input Button -->
             <button class="chat-mic-btn" id="mic-btn" onclick="toggleVoiceRecording()" title="Click to speak your question">
               🎤
             </button>
-            <input type="text" class="form-input" id="chat-text-input" placeholder="Ask about your lab levels or which doctor to book..." onkeypress="if(event.key==='Enter') submitChatMessage()">
+            <input type="text" class="form-input" id="chat-text-input" placeholder="Ask any question from your report, or ask to book a doctor..." onkeypress="if(event.key==='Enter') submitChatMessage()">
             <button class="btn btn-primary" onclick="submitChatMessage()" id="chat-send-btn" style="padding: 0.65rem 1.25rem;">
               Send
             </button>
